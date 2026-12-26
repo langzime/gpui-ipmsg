@@ -1,21 +1,500 @@
 use crate::app_state::{self, AppState};
-use crate::{logic};
-use gpui::*;
-use gpui_component::{
-    ActiveTheme, Root, StyledExt, TitleBar,
-    input::{InputEvent, InputState},
+use crate::config::{self, CloseBehavior, ThemeMode};
+use crate::logic;
+use crate::tray;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
+use gpui_kit::component::{
+    Icon, Sizable, StyledExt, TitleBar,
+    button::{Button, ButtonVariants},
+    input::{InputEvent, InputState, TextareaState},
     resizable::{h_resizable, resizable_panel},
 };
+use gpui_kit::assets::IconName;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
+
+/// 应用自有设计系统：在 gpui-component 主题令牌之上，定义统一的品牌色、
+/// 中性色阶、头像配色与圆角，让侧边导航、会话列表、聊天区与输入区共享
+/// 同一套「静谧靛蓝 + 柔和卡片」视觉语言，避免各处随意取色。
+pub(crate) mod design {
+    use gpui_kit::{Hsla, Pixels, Rgba, px};
+
+    /// const 构造不透明 RGB（gpui::rgb 不是 const fn，这里自行实现）。
+    pub(crate) const fn hex(hex: u32) -> Rgba {
+        Rgba {
+            r: ((hex >> 16) & 0xFF) as f32 / 255.0,
+            g: ((hex >> 8) & 0xFF) as f32 / 255.0,
+            b: (hex & 0xFF) as f32 / 255.0,
+            a: 1.0,
+        }
+    }
+
+    /// const 构造带 alpha 的颜色（alpha 0~1）。
+    pub(crate) const fn hexa(value: u32, alpha: f32) -> Rgba {
+        let mut color = hex(value);
+        color.a = alpha;
+        color
+    }
+
+    #[inline]
+    pub(crate) fn c(color: Rgba) -> Hsla {
+        color.into()
+    }
+
+    // ── 设计令牌：深色 Rusty / 白天浅色双调色板，运行时按主题选择────────
+    use std::sync::atomic::{AtomicU8, Ordering};
+
+    /// 一套完整的语义调色板。深色 / 浅色各一份，渲染时由全局当前主题选择。
+    #[derive(Clone, Copy)]
+    struct Palette {
+        brand: Rgba,
+        brand_hover: Rgba,
+        brand_active: Rgba,
+        brand_soft: Rgba,
+        brand_soft_strong: Rgba,
+        app_bg: Rgba,
+        rail_bg: Rgba,
+        panel_bg: Rgba,
+        card_bg: Rgba,
+        chat_bg: Rgba,
+        surface: Rgba,
+        surface_raised: Rgba,
+        row_hover: Rgba,
+        popup: Rgba,
+        composer_bg: Rgba,
+        bubble_own: Rgba,
+        bubble_other: Rgba,
+        own_meta: Rgba,
+        own_read: Rgba,
+        text_strong: Rgba,
+        text: Rgba,
+        text_muted: Rgba,
+        text_faint: Rgba,
+        on_brand: Rgba,
+        on_rail: Rgba,
+        on_rail_active: Rgba,
+        hairline: Rgba,
+        hairline_strong: Rgba,
+        focus_border: Rgba,
+        danger: Rgba,
+        danger_light: Rgba,
+        success: Rgba,
+        // 自己（暖橙）气泡内的内嵌文件卡片：叠层 / 描边 / 图标托底。
+        bubble_overlay: Rgba,
+        bubble_overlay_border: Rgba,
+        bubble_icon_bg: Rgba,
+        selection: Rgba,
+        scrollbar_thumb_hover: Rgba,
+        success_fg: Rgba,
+    }
+
+    /// Rusty Teams 深色板（对齐 rusty-teams ui-kit 的 rusty 配色）。
+    const DARK: Palette = Palette {
+        brand: hex(0xCE6A3B), // accent
+        brand_hover: hex(0xE08A5C), // accent_text
+        brand_active: hex(0xA84F27), // accent_strong
+        brand_soft: hex(0x3A2A23), // mention_background
+        brand_soft_strong: hex(0x4A352B),
+        // 背景层级：background(0F0F10) < surface(161617) < raised(232325)
+        app_bg: hex(0x0F0F10),
+        rail_bg: hex(0x0F0F10),
+        panel_bg: hex(0x0F0F10),
+        card_bg: hex(0x161617), // surface
+        chat_bg: hex(0x0F0F10),
+        surface: hex(0x161617),
+        surface_raised: hex(0x232325),
+        row_hover: hex(0x1C1C1E),
+        popup: hex(0x2C2C2F),
+        composer_bg: hex(0x19191B), // reply_surface
+        bubble_own: hex(0x4F2A1B),
+        bubble_other: hex(0x232325),
+        own_meta: hex(0xC9A28C),
+        own_read: hex(0xF5C4A5),
+        text_strong: hex(0xE4E4E7),
+        text: hex(0xD4D4D8),
+        text_muted: hex(0xA1A1A6),
+        text_faint: hex(0x8E8E93),
+        on_brand: hex(0x0F0F10), // 橙底上的深色文字/图标
+        on_rail: hex(0xA1A1A6),
+        on_rail_active: hex(0xE08A5C),
+        hairline: hex(0x262628), // border
+        hairline_strong: hex(0x3F3F42), // border_strong
+        focus_border: hexa(0xCE6A3B, 0.55),
+        danger: hex(0xF0615A),
+        danger_light: hex(0xF2A09A), // 深棕自己气泡上的错误文
+        success: hex(0x3FB950),
+        bubble_overlay: hexa(0xFFFFFF, 0.07),
+        bubble_overlay_border: hexa(0xFFFFFF, 0.12),
+        bubble_icon_bg: hexa(0xFFFFFF, 0.12),
+        selection: hexa(0xCE6A3B, 0.38),
+        scrollbar_thumb_hover: hex(0x525258),
+        success_fg: hex(0x0B120C),
+    };
+
+    /// 白天浅色板：App/聊天底用浅灰，卡片/气泡用纯白，强调橙加深以保证
+    /// 浅底上的文字与控件对比度；层级主要靠底色差 + 细描边 + 阴影表达。
+    const LIGHT: Palette = Palette {
+        brand: hex(0xC85A2C),
+        brand_hover: hex(0xA84A22), // 浅橙软底上的深橙文字 / 按钮 hover 加深
+        brand_active: hex(0x8F3E1C),
+        brand_soft: hex(0xF7E4D8),
+        brand_soft_strong: hex(0xF0D2BE),
+        app_bg: hex(0xF3F3F5),
+        rail_bg: hex(0xECECF0),
+        panel_bg: hex(0xF8F8FA),
+        card_bg: hex(0xFFFFFF),
+        chat_bg: hex(0xF3F3F5),
+        surface: hex(0xFFFFFF),
+        surface_raised: hex(0xE9E9EE), // 选中 / 中性交互填充
+        row_hover: hex(0xEDEDF1),
+        popup: hex(0xFFFFFF),
+        composer_bg: hex(0xFFFFFF),
+        bubble_own: hex(0xF6DCCB), // 浅橙自己气泡
+        bubble_other: hex(0xFFFFFF),
+        own_meta: hex(0x9A5A33),
+        own_read: hex(0xB04E22),
+        text_strong: hex(0x1B1B1F),
+        text: hex(0x2A2A30),
+        text_muted: hex(0x62626C),
+        text_faint: hex(0x8A8A94),
+        on_brand: hex(0xFFFFFF), // 加深橙底上的白色文字/图标
+        on_rail: hex(0x666670),
+        on_rail_active: hex(0xB04E22),
+        hairline: hex(0xE3E3E8),
+        hairline_strong: hex(0xC7C7D0),
+        focus_border: hexa(0xC85A2C, 0.55),
+        danger: hex(0xD23B3B),
+        danger_light: hex(0xB42318), // 浅橙气泡上的错误文用深红
+        success: hex(0x2F8F46),
+        bubble_overlay: hexa(0x7A3B16, 0.06),
+        bubble_overlay_border: hexa(0x8A4A22, 0.18),
+        bubble_icon_bg: hexa(0xB04E22, 0.14),
+        selection: hexa(0xC85A2C, 0.25),
+        scrollbar_thumb_hover: hex(0xA6A6B0),
+        success_fg: hex(0xFFFFFF),
+    };
+
+    /// 当前实际生效的是否为浅色板（0=深色，1=浅色）。由主题偏好与系统外观解析后写入。
+    static LIGHT_ACTIVE: AtomicU8 = AtomicU8::new(0);
+
+    pub(crate) fn set_light_mode(light: bool) {
+        LIGHT_ACTIVE.store(light as u8, Ordering::Relaxed);
+    }
+
+    pub(crate) fn is_light_mode() -> bool {
+        LIGHT_ACTIVE.load(Ordering::Relaxed) == 1
+    }
+
+    // 语义色访问器：调用点保持 `ds::BRAND()` 形式，按当前主题返回深/浅值。
+    macro_rules! define_colors {
+        ($($name:ident => $field:ident),* $(,)?) => {
+            $(
+                #[allow(non_snake_case)]
+                #[inline]
+                pub(crate) fn $name() -> Rgba {
+                    if is_light_mode() { LIGHT.$field } else { DARK.$field }
+                }
+            )*
+        };
+    }
+
+    define_colors! {
+        BRAND => brand,
+        BRAND_HOVER => brand_hover,
+        BRAND_ACTIVE => brand_active,
+        BRAND_SOFT => brand_soft,
+        BRAND_SOFT_STRONG => brand_soft_strong,
+        APP_BG => app_bg,
+        RAIL_BG => rail_bg,
+        PANEL_BG => panel_bg,
+        CARD_BG => card_bg,
+        CHAT_BG => chat_bg,
+        SURFACE => surface,
+        SURFACE_RAISED => surface_raised,
+        ROW_HOVER => row_hover,
+        POPUP => popup,
+        COMPOSER_BG => composer_bg,
+        BUBBLE_OWN => bubble_own,
+        BUBBLE_OTHER => bubble_other,
+        OWN_META => own_meta,
+        OWN_READ => own_read,
+        TEXT_STRONG => text_strong,
+        TEXT => text,
+        TEXT_MUTED => text_muted,
+        TEXT_FAINT => text_faint,
+        ON_BRAND => on_brand,
+        ON_RAIL => on_rail,
+        ON_RAIL_ACTIVE => on_rail_active,
+        HAIRLINE => hairline,
+        HAIRLINE_STRONG => hairline_strong,
+        FOCUS_BORDER => focus_border,
+        DANGER => danger,
+        DANGER_LIGHT => danger_light,
+        SUCCESS => success,
+        BUBBLE_OVERLAY => bubble_overlay,
+        BUBBLE_OVERLAY_BORDER => bubble_overlay_border,
+        BUBBLE_ICON_BG => bubble_icon_bg,
+        SELECTION => selection,
+        SCROLLBAR_THUMB_HOVER => scrollbar_thumb_hover,
+        SUCCESS_FG => success_fg,
+    }
+
+    pub(crate) const R_CARD: Pixels = px(10.);
+    pub(crate) const R_BUBBLE: Pixels = px(10.);
+    pub(crate) const R_CHIP: Pixels = px(8.);
+
+    /// 由名字稳定生成头像配色：同一昵称始终映射到同一组中深彩底 + 浅彩字
+    /// （深色主题专用，对齐 rusty-teams 的 AVATAR_PALETTE）。
+    const AVATAR_PALETTES: [(u32, u32); 8] = [
+        (0x9A4A22, 0xF3C19B),
+        (0x44606E, 0xB6D4E2),
+        (0x8A3434, 0xF2B4B4),
+        (0x4F6A3C, 0xC4E2A6),
+        (0x6A4F7A, 0xD6C0EC),
+        (0x2F6B63, 0xA6E2D6),
+        (0x3B4F8A, 0xB7C6F2),
+        (0x7A3F5C, 0xF0BFD6),
+    ];
+
+    pub(crate) fn avatar_palette(seed: &str) -> (Hsla, Hsla) {
+        // FNV-1a 64 位哈希，保证映射稳定且零依赖。
+        let mut h: u64 = 0xcbf29ce484222325;
+        for b in seed.bytes() {
+            h ^= b as u64;
+            h = h.wrapping_mul(0x100000001b3);
+        }
+        let (bg, fg) = AVATAR_PALETTES[(h as usize) % AVATAR_PALETTES.len()];
+        (c(hex(bg)), c(hex(fg)))
+    }
+
+    pub(crate) fn initial_of(name: &str) -> String {
+        let name = name.trim();
+        // 局域网未设置昵称时，对端名就是 IP(:端口)（如 192.168.1.8:2425）。
+        // 取 IPv4 最后一段主机号作为头像字符，避免同网段设备头像全是同一个 "1"。
+        let host = name.rsplit_once(':').map_or(name, |(h, _)| h);
+        let octets: Vec<&str> = host.split('.').collect();
+        if octets.len() == 4
+            && octets
+                .iter()
+                .all(|part| !part.is_empty() && part.parse::<u8>().is_ok())
+        {
+            return octets[3].to_string();
+        }
+        name.chars()
+            .next()
+            .map(|ch| ch.to_uppercase().to_string())
+            .unwrap_or_else(|| "?".to_string())
+    }
+}
+
+/// 注入 Rusty Teams 深色主题：直接覆盖 gpui-component 的颜色令牌（不改 mode，
+/// 避免主题切换流程用预设色反向覆盖），让 Input / Button / TitleBar / 滚动条
+/// 等内置控件与手写面板共用同一套深色令牌。
+pub(crate) fn apply_theme(cx: &mut App) {
+    gpui_kit::component::theme::Theme::update(cx, |t| {
+        // rusty-teams：radius_lg = 10，整体偏紧凑。
+        t.radius = px(8.);
+        t.radius_lg = px(10.);
+        t.window_radius = px(8.);
+        t.shadow = true;
+        t.focus_ring = true;
+
+        // 强调橙；橙底上使用近黑文字（on_accent = #0F0F10）。
+        t.primary = design::c(design::BRAND());
+        t.primary_hover = design::c(design::BRAND_HOVER());
+        t.primary_active = design::c(design::BRAND_ACTIVE());
+        t.primary_foreground = design::c(design::ON_BRAND());
+        // GPUI Kit 1.1 的 Button::primary 取独立的 button_primary 令牌。
+        t.button_primary = design::c(design::BRAND());
+        t.button_primary_hover = design::c(design::BRAND_HOVER());
+        t.button_primary_active = design::c(design::BRAND_ACTIVE());
+        t.button_primary_foreground = design::c(design::ON_BRAND());
+
+        t.background = design::c(design::APP_BG());
+        t.foreground = design::c(design::TEXT());
+
+        t.popover = design::c(design::POPUP());
+        t.popover_foreground = design::c(design::TEXT_STRONG());
+
+        t.secondary = design::c(design::SURFACE_RAISED());
+        t.secondary_hover = design::c(design::POPUP());
+        t.secondary_active = design::c(design::HAIRLINE_STRONG());
+        t.secondary_foreground = design::c(design::TEXT_STRONG());
+
+        t.muted = design::c(design::SURFACE());
+        t.muted_foreground = design::c(design::TEXT_MUTED());
+        t.accent = design::c(design::BRAND_SOFT());
+        t.accent_foreground = design::c(design::BRAND_HOVER());
+
+        t.border = design::c(design::HAIRLINE());
+        t.input = design::c(design::HAIRLINE_STRONG());
+        t.ring = design::c(design::BRAND());
+
+        t.danger = design::c(design::DANGER());
+        t.danger_foreground = design::c(design::hex(0xFFFFFF));
+        t.success = design::c(design::SUCCESS());
+        t.success_foreground = design::c(design::SUCCESS_FG());
+
+        t.sidebar = design::c(design::APP_BG());
+        t.sidebar_foreground = design::c(design::TEXT());
+        t.sidebar_border = design::c(design::HAIRLINE());
+        t.sidebar_accent = design::c(design::BRAND_SOFT());
+        t.sidebar_accent_foreground = design::c(design::BRAND_HOVER());
+        t.sidebar_primary = design::c(design::BRAND());
+        t.sidebar_primary_foreground = design::c(design::ON_BRAND());
+
+        t.list_hover = design::c(design::ROW_HOVER());
+        t.list_active = design::c(design::SURFACE_RAISED());
+        t.list_active_border = gpui_kit::transparent_black();
+
+        // rusty-teams 标题栏与窗口同底色、无分割线。
+        t.title_bar = design::c(design::APP_BG());
+        t.title_bar_border = gpui_kit::transparent_black();
+
+        t.scrollbar = gpui_kit::transparent_black();
+        t.scrollbar_thumb = design::c(design::HAIRLINE_STRONG());
+        t.scrollbar_thumb_hover = design::c(design::SCROLLBAR_THUMB_HOVER());
+
+        t.caret = design::c(design::BRAND_HOVER());
+        t.selection = design::c(design::SELECTION());
+    });
+}
+
+/// 系统当前是否为浅色外观（VibrantLight 也算浅色）。
+pub(crate) fn system_appearance_is_light(appearance: WindowAppearance) -> bool {
+    matches!(
+        appearance,
+        WindowAppearance::Light | WindowAppearance::VibrantLight
+    )
+}
+
+/// 按用户偏好与系统外观解析最终是否使用浅色主题。
+pub(crate) fn resolve_light_mode(mode: ThemeMode, system_light: bool) -> bool {
+    match mode {
+        ThemeMode::Light => true,
+        ThemeMode::Dark => false,
+        ThemeMode::System => system_light,
+    }
+}
+
+/// 依据配置偏好 + 窗口系统外观，切换整套主题（设计令牌开关 + gpui-component 全局主题）。
+///
+/// 启动早期（尚无窗口）可传 `None`，退回 `App::window_appearance()`。
+pub(crate) fn apply_theme_mode(mode: ThemeMode, window: Option<&Window>, cx: &mut App) {
+    let system_light = match window {
+        Some(window) => system_appearance_is_light(window.appearance()),
+        None => system_appearance_is_light(cx.window_appearance()),
+    };
+    design::set_light_mode(resolve_light_mode(mode, system_light));
+    apply_theme(cx);
+}
+
+/// 主窗口一体化标题栏（rusty-teams 规格：48px、近黑底、无分割线）：
+/// 左侧为品牌标识/名称/版本胶囊；调用方可继续 `.child()` 追加右侧元素
+/// （本人头像），gpui-component 内置 Windows 窗口控制按钮始终在最右。
+/// 拖拽移动、双击最大化与原生边缘缩放均由 TitleBar/平台层处理。
+pub(crate) fn chrome_title_bar() -> TitleBar {
+    TitleBar::new()
+        .h(px(48.))
+        .bg(design::c(design::APP_BG()))
+        .border_b_1()
+        .border_color(gpui_kit::transparent_black())
+        .child(
+            div()
+                .h_flex()
+                .h_full()
+                .items_center()
+                .gap_2()
+                .pl(px(2.))
+                .child(
+                    div()
+                        .size(px(26.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.))
+                        .bg(design::c(design::BRAND()))
+                        .child(
+                            Icon::new(IconName::MessagesSquare)
+                                .size(px(15.))
+                                .text_color(design::c(design::ON_BRAND())),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_semibold()
+                        .text_color(design::c(design::TEXT_STRONG()))
+                        .child(t!("app.brand").to_string()),
+                )
+                .child(
+                    div()
+                        .ml(px(2.))
+                        .h(px(18.))
+                        .px(px(7.))
+                        .flex()
+                        .items_center()
+                        .rounded_full()
+                        .bg(design::c(design::hexa(0xCE6A3B, 0.16)))
+                        .text_size(px(10.5))
+                        .font_semibold()
+                        .text_color(design::c(design::BRAND_HOVER()))
+                        .child(format!("v{}", env!("CARGO_PKG_VERSION"))),
+                ),
+        )
+}
+
+/// 二级窗口（设置）的标题栏：与主标题栏同高、同底色，
+/// 左侧为橙色软底图标 + 窗口标题，右侧同样是内置窗口控制按钮。
+pub(crate) fn secondary_chrome_title_bar(title: String, icon: IconName) -> TitleBar {
+    TitleBar::new()
+        .h(px(48.))
+        .bg(design::c(design::APP_BG()))
+        .border_b_1()
+        .border_color(gpui_kit::transparent_black())
+        .child(
+            div()
+                .h_flex()
+                .h_full()
+                .items_center()
+                .gap_2p5()
+                .pl(px(2.))
+                .child(
+                    div()
+                        .size(px(26.))
+                        .flex_none()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded(px(7.))
+                        .bg(design::c(design::BRAND_SOFT()))
+                        .child(
+                            Icon::new(icon)
+                                .size(px(15.))
+                                .text_color(design::c(design::BRAND_HOVER())),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .font_semibold()
+                        .text_color(design::c(design::TEXT_STRONG()))
+                        .child(title),
+                ),
+        )
+}
 
 #[derive(Clone)]
 pub(crate) struct Conversation {
     pub(crate) id: String,
     pub(crate) name: String,
     pub(crate) subtitle: String,
-    pub(crate) last_time: String,
+    /// 最后一条消息的 Unix 秒；0 表示尚无消息。列表时间在渲染时按当前
+    /// 语言由该值格式化，切换语言无需重建会话列表。
+    pub(crate) last_ts: i64,
     pub(crate) unread: u32,
 }
 
@@ -89,22 +568,32 @@ impl UiState {
                     id,
                     name: user.name.clone(),
                     subtitle,
-                    last_time: String::new(),
+                    last_ts: 0,
                     unread: 0,
                 },
             );
         }
         for (id, msgs) in &self.messages_by_conversation {
             let subtitle = msgs.last().map(display_text).unwrap_or_default();
-            convs.entry(id.clone())
-                .or_insert_with(|| Conversation {
-                    id: id.clone(),
-                    name: id.clone(),
-                    subtitle: String::new(),
-                    last_time: String::new(),
-                    unread: 0,
-                })
-                .subtitle = subtitle;
+            let last_ts = msgs.last().map(|m| m.ts).unwrap_or(0);
+            match convs.get_mut(id) {
+                Some(conv) => {
+                    conv.subtitle = subtitle;
+                    conv.last_ts = last_ts;
+                }
+                None => {
+                    convs.insert(
+                        id.clone(),
+                        Conversation {
+                            id: id.clone(),
+                            name: id.clone(),
+                            subtitle,
+                            last_ts,
+                            unread: 0,
+                        },
+                    );
+                }
+            }
         }
         for conv in convs.values_mut() {
             if let Ok(addr) = conv.id.parse::<SocketAddr>() {
@@ -112,7 +601,13 @@ impl UiState {
             }
         }
         let mut list: Vec<Conversation> = convs.into_values().collect();
-        list.sort_by(|a, b| a.name.cmp(&b.name));
+        // 最近有消息的会话置顶；无消息（last_ts=0）的在线联系人按名称排在后面。
+        // 同时间戳（如同批导入的旧记录）再以名称定序，保证顺序稳定。
+        list.sort_by(|a, b| {
+            b.last_ts
+                .cmp(&a.last_ts)
+                .then_with(|| a.name.cmp(&b.name))
+        });
         self.conversations = list;
     }
 
@@ -241,12 +736,16 @@ impl UiState {
 pub(crate) struct ChatShell {
     pub(crate) ui_state: Entity<UiState>,
     pub(crate) search_input: Entity<InputState>,
-    pub(crate) compose_input: Entity<InputState>,
+    pub(crate) compose_input: Entity<TextareaState>,
     pub(crate) message_scroll_handle: ScrollHandle,
+    pub(crate) conversation_scroll_handle: ScrollHandle,
     /// 选中会话的稳定 id（SocketAddr 字符串）。选择是 UI 本地态。
     pub(crate) selected_id: Option<String>,
     pub(crate) search_text: String,
     pub(crate) compose_text: String,
+    /// 搜索框 / 消息编辑器是否持有焦点（驱动外层卡片的焦点描边）。
+    pub(crate) search_focused: bool,
+    pub(crate) compose_focused: bool,
     pub(crate) app_state: Arc<AppState>,
     pending_scroll_to_bottom_frames: u8,
     stick_to_bottom: bool,
@@ -254,6 +753,14 @@ pub(crate) struct ChatShell {
     /// 视口位置，记录的是派发时顶部可见行的子元素索引）。
     loading_more: bool,
     load_more_anchor: Option<usize>,
+    /// 关闭确认弹窗是否打开（CloseBehavior::Ask 时点 X 触发）。
+    close_dialog_open: bool,
+    /// 弹窗中“不再询问”勾选状态。
+    close_remember: bool,
+    /// 已确认退出：关闭守卫放行（弹窗“直接退出”/托盘菜单退出置位）。
+    quitting: bool,
+    /// 已同步到托盘图标的总未读数，仅在变化时重建图标。
+    tray_unread_synced: u32,
     _subscriptions: Vec<Subscription>,
     _tasks: Vec<Task<()>>,
 }
@@ -264,7 +771,7 @@ impl ChatShell {
             input.set_placeholder(t!("chat.search_placeholder").to_string(), window, cx);
         });
         self.compose_input.update(cx, |input, cx| {
-            input.set_placeholder(String::new(), window, cx);
+            input.set_placeholder(t!("composer.placeholder").to_string(), window, cx);
         });
     }
 
@@ -286,6 +793,24 @@ impl ChatShell {
         if cleared && let Ok(addr) = selected_id.parse::<SocketAddr>() {
             self.app_state
                 .dispatch(app_state::StateCmd::ClearUnread { addr });
+        }
+        // 本地未读已立即清零，不必等待 actor 回推 UnreadChanged。
+        self.sync_tray_badge(cx);
+    }
+
+    /// 以 UiState 中各会话未读之和刷新托盘角标；仅在总数变化时重建托盘图标，
+    /// 避免每次 render/事件都调用 Shell_NotifyIcon。
+    fn sync_tray_badge(&mut self, cx: &mut Context<Self>) {
+        let total: u32 = self
+            .ui_state
+            .read(cx)
+            .conversations()
+            .iter()
+            .map(|conv| conv.unread)
+            .sum();
+        if total != self.tray_unread_synced {
+            self.tray_unread_synced = total;
+            tray::set_unread(total);
         }
     }
 
@@ -337,10 +862,11 @@ impl ChatShell {
         let search_input = cx.new(|cx| {
             InputState::new(window, cx).placeholder(t!("chat.search_placeholder").to_string())
         });
+        // 1.1 起多行输入使用独立的 TextareaState；1~6 行随内容自动增高。
         let compose_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("")
-                .multi_line(true)
+            TextareaState::new(window, cx)
+                .auto_grow(1, 6)
+                .placeholder(t!("composer.placeholder").to_string())
         });
 
         logic::ensure_started();
@@ -362,17 +888,80 @@ impl ChatShell {
             search_input,
             compose_input,
             message_scroll_handle: ScrollHandle::default(),
+            conversation_scroll_handle: ScrollHandle::default(),
             selected_id: None,
             search_text: String::new(),
             compose_text: String::new(),
+            search_focused: false,
+            compose_focused: false,
             app_state,
             pending_scroll_to_bottom_frames: 0,
             stick_to_bottom: true,
             loading_more: false,
             load_more_anchor: None,
+            close_dialog_open: false,
+            close_remember: false,
+            quitting: false,
+            tray_unread_synced: 0,
             _subscriptions: Vec::new(),
             _tasks: Vec::new(),
         };
+
+        // 用窗口级系统外观再校准一次主题（启动早期 main 中只能读 App 级外观）。
+        let startup_theme = logic::get_config().theme;
+        apply_theme_mode(startup_theme, Some(window), cx);
+
+        // 跟随系统模式下，Windows 浅色/深色切换时即时换肤并刷新主窗口。
+        let appearance_entity = cx.entity().downgrade();
+        let appearance_sub = window.observe_window_appearance(move |window, app| {
+            let theme = logic::get_config().theme;
+            if theme == ThemeMode::System {
+                apply_theme_mode(theme, Some(window), app);
+                if let Some(entity) = appearance_entity.upgrade() {
+                    let _ = entity.update(app, |_shell, cx| cx.notify());
+                }
+            }
+        });
+        this._subscriptions.push(appearance_sub);
+
+        // 系统托盘：从 raw-window-handle 取出主窗口 HWND 注入托盘模块（仅 Windows）。
+        #[cfg(target_os = "windows")]
+        {
+            use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+            if let Ok(handle) = window.window_handle()
+                && let RawWindowHandle::Win32(win32_handle) = handle.as_raw()
+            {
+                tray::init(win32_handle.hwnd.get() as isize);
+            }
+        }
+
+        // 拦截窗口关闭（标题栏 X 在 Windows 上经 WM_CLOSE 到达此守卫；托盘菜单
+        // “退出”也投递 WM_CLOSE）。依据持久化的 close_behavior 决定弹窗、驻留
+        // 托盘或放行退出；返回 false 会取消本次关闭。
+        let close_entity = cx.entity();
+        window.on_window_should_close(&*cx, move |_window, app| {
+            close_entity
+                .update(app, |shell, shell_cx| {
+                    if shell.quitting || tray::quitting() {
+                        return true;
+                    }
+                    match config::load_config().close_behavior {
+                        CloseBehavior::Exit => {
+                            shell.quitting = true;
+                            true
+                        }
+                        CloseBehavior::Tray => {
+                            tray::hide_main_window();
+                            false
+                        }
+                        CloseBehavior::Ask => {
+                            shell.close_dialog_open = true;
+                            shell_cx.notify();
+                            false
+                        }
+                    }
+                })
+        });
 
         let search_sub = cx.subscribe_in(
             &this.search_input,
@@ -380,6 +969,13 @@ impl ChatShell {
             |this, input_state, event, _window, cx| {
                 if matches!(event, InputEvent::Change) {
                     this.search_text = input_state.read(cx).value().to_string();
+                    cx.notify();
+                }
+                if matches!(event, InputEvent::Focus) {
+                    this.search_focused = true;
+                    cx.notify();
+                } else if matches!(event, InputEvent::Blur) {
+                    this.search_focused = false;
                     cx.notify();
                 }
             },
@@ -394,7 +990,21 @@ impl ChatShell {
                     this.compose_text = input_state.read(cx).value().to_string();
                     cx.notify();
                 }
-                if matches!(event, InputEvent::PressEnter { secondary: false }) {
+                if matches!(event, InputEvent::Focus) {
+                    this.compose_focused = true;
+                    cx.notify();
+                } else if matches!(event, InputEvent::Blur) {
+                    this.compose_focused = false;
+                    cx.notify();
+                }
+                // Enter 发送；Shift+Enter 由多行编辑器插入换行。
+                if matches!(
+                    event,
+                    InputEvent::PressEnter {
+                        secondary: false,
+                        shift: false
+                    }
+                ) {
                     this.compose_text = input_state.read(cx).value().to_string();
                     this.send_current_message(window, cx);
                 }
@@ -413,9 +1023,31 @@ impl ChatShell {
                         if this.selected_id.as_ref() == Some(conv_id) && this.stick_to_bottom {
                             this.pending_scroll_to_bottom_frames = 2;
                         }
+                        // 桌面通知：仅对方发来的消息，且主窗口隐藏/非前台时弹出，
+                        // 避免用户正在看会话时重复打扰。
+                        let incoming = this
+                            .ui_state
+                            .read(cx)
+                            .messages_for(conv_id)
+                            .last()
+                            .cloned();
+                        if let Some(message) = incoming
+                            && !message.is_me
+                            && !tray::is_main_window_active()
+                        {
+                            let sender = this
+                                .ui_state
+                                .read(cx)
+                                .conversation(conv_id)
+                                .map(|conv| conv.name.clone())
+                                .unwrap_or_else(|| message.from.to_string());
+                            tray::notify(&sender, &display_text(&message));
+                        }
                     }
                     UiEvent::SettingsChanged => {
                         this.update_localized_placeholders(window, cx);
+                        // 托盘右键菜单与 tooltip 跟随新语言重建。
+                        tray::refresh_menu_language();
                     }
                     UiEvent::MessagesLoaded { conv_id, count } => {
                         // 恢复视口：新行插到列表头部，原锚点行（派发时顶部可见）
@@ -436,6 +1068,8 @@ impl ChatShell {
                     }
                     UiEvent::Changed => {}
                 }
+                // 任何 UiState 变化后都校准一次托盘角标（内部仅在总数变化时重建图标）。
+                this.sync_tray_badge(cx);
                 cx.notify();
             },
         );
@@ -471,7 +1105,157 @@ impl ChatShell {
         // 切换会话：清掉上翻加载的在途标记，避免旧会话的结果污染新会话。
         self.loading_more = false;
         self.load_more_anchor = None;
+        self.sync_tray_badge(cx);
         cx.notify();
+    }
+
+    /// 关闭确认遮罩：CloseBehavior::Ask 时点 X / 系统 WM_CLOSE 触发。
+    /// 提供“最小化到托盘”“直接退出”与“不再询问”记忆；视觉沿用深色卡片令牌。
+    fn render_close_dialog(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
+        let remember = self.close_remember;
+
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            .bg(design::hexa(0x000000, 0.55))
+            // 点击遮罩空白处等同取消。
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, _, cx| {
+                    this.close_dialog_open = false;
+                    cx.notify();
+                }),
+            )
+            .child(
+                div()
+                    .w(px(420.))
+                    .v_flex()
+                    .gap_4()
+                    .p_6()
+                    .rounded(px(14.))
+                    .bg(design::c(design::CARD_BG()))
+                    .border_1()
+                    .border_color(design::c(design::HAIRLINE()))
+                    .shadow_sm()
+                    // 阻止卡片内按下事件冒泡到遮罩而误关闭。
+                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                    .child(
+                        div()
+                            .v_flex()
+                            .gap_1p5()
+                            .child(
+                                div()
+                                    .text_base()
+                                    .font_semibold()
+                                    .text_color(design::c(design::TEXT_STRONG()))
+                                    .child(t!("close_dialog.title").to_string()),
+                            )
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(design::c(design::TEXT_MUTED()))
+                                    .child(t!("close_dialog.description").to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .id("close-remember-toggle")
+                            .h_flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.close_remember = !this.close_remember;
+                                cx.notify();
+                            }))
+                            .child(
+                                div()
+                                    .size(px(16.))
+                                    .flex_none()
+                                    .rounded(px(4.))
+                                    .border_1()
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .when(remember, |box_el| {
+                                        box_el
+                                            .bg(design::c(design::BRAND()))
+                                            .border_color(design::c(design::BRAND()))
+                                            .child(
+                                                Icon::new(IconName::Check)
+                                                    .size(px(11.))
+                                                    .text_color(design::c(design::ON_BRAND())),
+                                            )
+                                    })
+                                    .when(!remember, |box_el| {
+                                        box_el
+                                            .bg(design::c(design::SURFACE_RAISED()))
+                                            .border_color(design::c(design::HAIRLINE_STRONG()))
+                                    }),
+                            )
+                            .child(
+                                div()
+                                    .text_xs()
+                                    .text_color(design::c(design::TEXT_MUTED()))
+                                    .child(t!("close_dialog.remember").to_string()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .h_flex()
+                            .items_center()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("close-dialog-cancel")
+                                    .small()
+                                    .ghost()
+                                    .label(t!("close_dialog.cancel").to_string())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.close_dialog_open = false;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("close-dialog-exit")
+                                    .small()
+                                    .danger()
+                                    .label(t!("close_dialog.exit").to_string())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.close_remember {
+                                            let mut config = config::load_config();
+                                            config.close_behavior = CloseBehavior::Exit;
+                                            let _ = config::save_config(&config);
+                                        }
+                                        this.close_dialog_open = false;
+                                        this.quitting = true;
+                                        // 投递 WM_CLOSE 走关闭守卫（quitting 放行），
+                                        // 不直接 process::exit，以保留下线广播。
+                                        tray::request_quit();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                Button::new("close-dialog-hide")
+                                    .small()
+                                    .primary()
+                                    .label(t!("close_dialog.hide").to_string())
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        if this.close_remember {
+                                            let mut config = config::load_config();
+                                            config.close_behavior = CloseBehavior::Tray;
+                                            let _ = config::save_config(&config);
+                                        }
+                                        this.close_dialog_open = false;
+                                        tray::hide_main_window();
+                                        cx.notify();
+                                    })),
+                            ),
+                    ),
+            )
     }
 
     pub(crate) fn send_current_message(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -647,49 +1431,68 @@ impl Render for ChatShell {
                 cx.notify();
             }
         }
+        // 标题栏右侧：本人头像（点击打开设置），与 rusty-teams 一致。
+        let title_bar = chrome_title_bar().child(self.render_title_trailing(cx));
         let sidebar = self.render_sidebar(cx);
         let conversation_list = self.render_conversation_list(cx);
         let chat_area = self.render_chat_area(window, cx);
-        let theme = cx.theme();
 
-        div()
-            .h_flex()
+        // Rusty Teams 式全出血三栏：48px 标题栏之下，68px rail + 320px 会话
+        // 列表 + 自适应聊天区，面板之间只用 1px 分割线，无浮动卡片/外边距。
+        let main_root = div()
+            .v_flex()
             .size_full()
-            .bg(theme.background)
-            .child(sidebar)
+            .bg(design::c(design::APP_BG()))
+            .child(title_bar)
             .child(
                 div()
-                    .v_flex()
-                    .size_full()
+                    .h_flex()
+                    .flex_1()
                     .min_h_0()
+                    .w_full()
+                    .child(sidebar)
                     .child(
-                        TitleBar::new().child(
-                            div()
-                                .h_flex()
-                                .h_full()
-                                .items_center()
-                                .px_1()
-                                .child(div().text_sm().font_semibold().child("")),
-                        ),
-                    )
-                    .child(
-                        div().v_flex().flex_1().min_h_0().child(
-                            h_resizable("chat-content-resizable")
-                                .child(
-                                    resizable_panel()
-                                        .size(px(220.))
-                                        .size_range(px(220.)..px(520.))
-                                        .child(conversation_list),
-                                )
-                                .child(
-                                    resizable_panel()
-                                        .child(div().v_flex().flex_1().h_full().min_h_0().child(chat_area)),
-                                ),
-                        ),
+                        div()
+                            .v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .child(
+                                h_resizable("chat-content-resizable")
+                                    .child(
+                                        resizable_panel()
+                                            .size(px(320.))
+                                            .size_range(px(264.)..px(460.))
+                                            .flex_none()
+                                            .child(
+                                                div()
+                                                    .size_full()
+                                                    .bg(design::c(design::PANEL_BG()))
+                                                    .border_r_1()
+                                                    .border_color(design::c(design::HAIRLINE()))
+                                                    .overflow_hidden()
+                                                    .child(conversation_list),
+                                            ),
+                                    )
+                                    .child(
+                                        resizable_panel().child(
+                                            div()
+                                                .size_full()
+                                                .min_w_0()
+                                                .bg(design::c(design::CHAT_BG()))
+                                                .overflow_hidden()
+                                                .child(chat_area),
+                                        ),
+                                    ),
+                            ),
                     ),
-            )
-            .children(Root::render_dialog_layer(window, cx))
-            .children(Root::render_sheet_layer(window, cx))
-            .children(Root::render_notification_layer(window, cx))
+            );
+
+        // 最外层 relative 容器用于叠加关闭确认遮罩（absolute inset_0）。
+        let mut root = div().relative().size_full().child(main_root);
+        if self.close_dialog_open {
+            root = root.child(self.render_close_dialog(cx));
+        }
+        root
     }
 }

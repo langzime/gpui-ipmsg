@@ -19,6 +19,36 @@ pub enum UiLanguage {
     En,
 }
 
+/// 外观主题偏好：浅色「白天」/ 深色经典 / 跟随操作系统。
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+pub enum ThemeMode {
+    /// 浅色（白天模式）。
+    #[serde(rename = "light")]
+    Light,
+    /// 深色（经典 Rusty 外观）。
+    #[serde(rename = "dark")]
+    Dark,
+    /// 跟随 Windows / 系统的深浅色设置（默认）。
+    #[default]
+    #[serde(rename = "system")]
+    System,
+}
+
+/// 点击窗口关闭按钮（X）时的行为。
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+pub enum CloseBehavior {
+    /// 每次询问：最小化到托盘或直接退出（默认）。
+    #[default]
+    #[serde(rename = "ask", alias = "Ask")]
+    Ask,
+    /// 直接隐藏主窗口到系统托盘，程序继续常驻。
+    #[serde(rename = "tray")]
+    Tray,
+    /// 直接退出程序（发送下线广播后结束）。
+    #[serde(rename = "exit")]
+    Exit,
+}
+
 impl UiLanguage {
     pub fn as_locale(self) -> &'static str {
         match self {
@@ -57,6 +87,12 @@ pub struct AppConfig {
     pub language: LanguageEncoding,
     #[serde(default)]
     pub ui_language: UiLanguage,
+    /// 关闭按钮行为；旧配置缺失时回退为每次询问。
+    #[serde(default)]
+    pub close_behavior: CloseBehavior,
+    /// 外观主题（白天 / 深色 / 跟随系统）；旧配置缺失时默认跟随系统。
+    #[serde(default)]
+    pub theme: ThemeMode,
 }
 
 impl Default for AppConfig {
@@ -68,6 +104,8 @@ impl Default for AppConfig {
             },
             language: LanguageEncoding::Gb18030,
             ui_language: UiLanguage::default(),
+            close_behavior: CloseBehavior::default(),
+            theme: ThemeMode::default(),
         }
     }
 }
@@ -140,4 +178,72 @@ pub fn save_config(config: &AppConfig) -> std::io::Result<()> {
         fs::create_dir_all(parent)?;
     }
     fs::write(path, content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[derive(Serialize, Deserialize)]
+    struct BehaviorWrapper {
+        close_behavior: CloseBehavior,
+    }
+
+    #[test]
+    fn close_behavior_serde_uses_lowercase_names() {
+        let ask = toml::to_string(&BehaviorWrapper {
+            close_behavior: CloseBehavior::Ask,
+        })
+        .unwrap();
+        assert!(ask.contains("close_behavior = \"ask\""), "got: {ask}");
+
+        for (raw, expected) in [
+            ("\"ask\"", CloseBehavior::Ask),
+            ("\"Ask\"", CloseBehavior::Ask), // 兼容早期未加 rename 写出的大写名
+            ("\"tray\"", CloseBehavior::Tray),
+            ("\"exit\"", CloseBehavior::Exit),
+        ] {
+            let doc = format!("close_behavior = {raw}");
+            let parsed: BehaviorWrapper = toml::from_str(&doc).unwrap();
+            assert_eq!(parsed.close_behavior, expected, "failed for {raw}");
+        }
+    }
+
+    #[test]
+    fn missing_close_behavior_defaults_to_ask() {
+        let cfg: AppConfig = toml::from_str(
+            r#"
+            [user]
+            username = "tester"
+            group = "g"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.close_behavior, CloseBehavior::Ask);
+    }
+
+    #[test]
+    fn missing_theme_defaults_to_system_and_serde_lowercase() {
+        let cfg: AppConfig = toml::from_str(
+            r#"
+            [user]
+            username = "tester"
+            group = "g"
+            "#,
+        )
+        .unwrap();
+        assert_eq!(cfg.theme, ThemeMode::System);
+
+        #[derive(Serialize, Deserialize)]
+        struct ThemeWrapper {
+            theme: ThemeMode,
+        }
+        let text = toml::to_string(&ThemeWrapper {
+            theme: ThemeMode::Light,
+        })
+        .unwrap();
+        assert!(text.contains("theme = \"light\""), "got: {text}");
+        let parsed: ThemeWrapper = toml::from_str("theme = \"dark\"").unwrap();
+        assert_eq!(parsed.theme, ThemeMode::Dark);
+    }
 }

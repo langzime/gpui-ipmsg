@@ -5,10 +5,9 @@ edition = "2024"
 
 [dependencies]
 anyhow = "1.0"
-gpui = { git = "https://github.com/zed-industries/zed" }
-gpui_platform = { git = "https://github.com/zed-industries/zed", features = ["font-kit", "runtime_shaders"] }
-gpui-component = { git = "https://github.com/longbridge/gpui-component" }
-gpui-component-assets = { git = "https://github.com/longbridge/gpui-component" }
+# GPUI Kit 1.1：gpui 0.3 + gpui-base + gpui-component 1.1 + 内置 Assets 的伞形门面。
+# 应用统一通过 gpui_kit::* / gpui_kit::component / gpui_kit::assets 引用，与 rusty-teams 对齐。
+gpui-kit = "=1.1.0"
 encoding_rs = "0.8"
 env_logger = "0.11"
 get_if_addrs = "0.5"
@@ -24,3 +23,19 @@ rfd = "0.15"
 toml = "0.8"
 rust-i18n = "4.0.0"
 sys-locale = "0.3"
+# 系统托盘（Win32 Shell_NotifyIcon 封装）与原生 Toast 通知。
+tray-icon = "=0.25.1"
+muda = "=0.20.0"
+tauri-winrt-notification = "=0.8.1"
+# 与 gpui 0.3 使用的 raw-window-handle 主版本保持一致，用于取出主窗口 HWND。
+raw-window-handle = "0.6"
+
+[target.'cfg(target_os = "windows")'.dependencies.windows-sys]
+version = "0.61"
+features = [
+    "Win32_Foundation",
+    "Win32_UI_WindowsAndMessaging",
+    # 消息时间戳：FileTime → 本地 SYSTEMTIME 转换。
+    "Win32_System_Time",
+    "Win32_Storage_FileSystem",
+]

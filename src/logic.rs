@@ -1,5 +1,5 @@
 use crate::app_state::{self, AppState, ChatMessage, FileInfo, StateCmd};
-use crate::config::{self, AppConfig, LanguageEncoding, UiLanguage};
+use crate::config::{self, AppConfig, CloseBehavior, LanguageEncoding, ThemeMode, UiLanguage};
 use crate::ipmsg_core;
 use once_cell::sync::OnceCell;
 use std::future::pending;
@@ -92,7 +92,7 @@ pub fn send_text(to: SocketAddr, text: String, app_state: &Arc<AppState>) {
                 to,
                 is_me: true,
                 text,
-                time: t!("time.now").to_string(),
+                ts: crate::app_state::now_secs(),
                 file: None,
                 failed: sent.is_err(),
                 packet_no: sent.unwrap_or(0),
@@ -128,7 +128,7 @@ pub fn send_files(to: SocketAddr, paths: Vec<String>, app_state: &Arc<AppState>)
                             to,
                             is_me: true,
                             text: String::new(),
-                            time: t!("time.now").to_string(),
+                            ts: crate::app_state::now_secs(),
                             file: Some(FileInfo {
                                 packet_no: item.packet_no,
                                 file_id: item.file_id,
@@ -162,7 +162,7 @@ pub fn send_files(to: SocketAddr, paths: Vec<String>, app_state: &Arc<AppState>)
                             to,
                             is_me: true,
                             text: String::new(),
-                            time: t!("time.now").to_string(),
+                            ts: crate::app_state::now_secs(),
                             file: Some(FileInfo {
                                 packet_no: 0,
                                 file_id: 0,
@@ -212,7 +212,7 @@ pub fn send_folder(to: SocketAddr, path: String, app_state: &Arc<AppState>) {
                     to,
                     is_me: true,
                     text: t!("file.folder_prefix", name = item.name.clone()).to_string(),
-                    time: t!("time.now").to_string(),
+                    ts: crate::app_state::now_secs(),
                     file: Some(FileInfo {
                         packet_no: item.packet_no,
                         file_id: item.file_id,
@@ -243,7 +243,7 @@ pub fn send_folder(to: SocketAddr, path: String, app_state: &Arc<AppState>) {
                         to,
                         is_me: true,
                         text: String::new(),
-                        time: t!("time.now").to_string(),
+                        ts: crate::app_state::now_secs(),
                         file: Some(FileInfo {
                             packet_no: 0,
                             file_id: 0,
@@ -576,6 +576,8 @@ pub fn save_settings(
     group: String,
     language: LanguageEncoding,
     ui_language: UiLanguage,
+    close_behavior: CloseBehavior,
+    theme: ThemeMode,
     app_state: &Arc<AppState>,
 ) -> Result<(), String> {
     let mut current = config::load_config();
@@ -583,6 +585,8 @@ pub fn save_settings(
     current.user.group = group.clone();
     current.language = language;
     current.ui_language = ui_language;
+    current.close_behavior = close_behavior;
+    current.theme = theme;
     config::save_config(&current).map_err(|e| e.to_string())?;
     rust_i18n::set_locale(ui_language.as_locale());
 

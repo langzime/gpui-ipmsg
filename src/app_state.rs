@@ -1,6 +1,6 @@
 use crate::config;
 use crate::ipmsg_core::{self, Event, TextEncoding, detect_self_addr, protocol::PORT};
-use gpui::Global;
+use gpui_kit::Global;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
 use std::fs;
@@ -45,7 +45,10 @@ pub struct ChatMessage {
     pub to: SocketAddr,
     pub is_me: bool,
     pub text: String,
-    pub time: String,
+    /// 消息产生时刻的 Unix 秒（本机发送/接收时打戳）。旧 history 记录缺少
+    /// 该字段，反序列化得 0：UI 不显示时间，也不伪造“现在”。
+    #[serde(default)]
+    pub ts: i64,
     pub file: Option<FileInfo>,
     /// Outgoing message could not be handed to the network. Surface it in the
     /// UI instead of silently dropping the message (P0-5 in docs/architecture.md).
@@ -534,7 +537,7 @@ impl AppState {
                             to,
                             is_me: false,
                             text,
-                            time: t!("time.now").to_string(),
+                            ts: now_secs(),
                             file: None,
                             failed: false,
                             packet_no: 0,
@@ -595,7 +598,7 @@ impl AppState {
                             to,
                             is_me: false,
                             text,
-                            time: t!("time.now").to_string(),
+                            ts: now_secs(),
                             file: Some(FileInfo {
                                 packet_no,
                                 file_id,
@@ -1003,6 +1006,279 @@ fn format_size(size: u64) -> String {
     }
 }
 
+// ── 真实时间戳：打戳、本地时区换算与列表/气泡/日期分组格式化 ────────────────
+
+/// 当前 Unix 秒。新消息在发送/接收构造时打戳；旧 history 记录反序列化得 0。
+pub(crate) fn now_secs() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+        .unwrap_or(0)
+}
+
+/// 本机时区下的公历日期时间分量（格式化均基于它，便于纯函数单测）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct Civil {
+    pub(crate) year: i32,
+    pub(crate) month: u32,
+    pub(crate) day: u32,
+    pub(crate) hour: u32,
+    pub(crate) minute: u32,
+}
+
+impl Civil {
+    /// 自然日键：同一本机日期相等，用于消息流日期分隔分组。
+    pub(crate) fn day_key(self) -> i32 {
+        self.year * 10_000 + self.month as i32 * 100 + self.day as i32
+    }
+
+    fn hm(self) -> String {
+        format!("{:02}:{:02}", self.hour, self.minute)
+    }
+}
+
+/// Howard Hinnant 公历算法：自 1970-01-01 起的天数 → (年, 月, 日)。
+/// 纯函数，供非 Windows 回退换算与单测覆盖（Windows 正常构建走 FILETIME）。
+#[cfg(any(not(target_os = "windows"), test))]
+pub(crate) fn civil_from_days(z: i64) -> (i32, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = if m <= 2 { y + 1 } else { y };
+    (year as i32, m as u32, d as u32)
+}
+
+/// `(年, 月, 日)` → 自 1970-01-01 起的天数（[`civil_from_days`] 的逆运算）。
+pub(crate) fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let y = if month <= 2 {
+        year as i64 - 1
+    } else {
+        year as i64
+    };
+    let era = if y >= 0 { y } else { y - 399 } / 400;
+    let yoe = y - era * 400;
+    let m = month as i64;
+    let doy = (153 * (if m > 2 { m - 3 } else { m + 9 }) + 2) / 5 + day as i64 - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+/// Unix 秒 → 本机时区公历分量。Windows 用 kernel32 的 FILETIME 本地转换，
+/// 自动跟随系统时区与夏令时规则。
+#[cfg(target_os = "windows")]
+pub(crate) fn local_civil(ts: i64) -> Option<Civil> {
+    use windows_sys::Win32::Foundation::{FILETIME, SYSTEMTIME};
+    use windows_sys::Win32::Storage::FileSystem::FileTimeToLocalFileTime;
+    use windows_sys::Win32::System::Time::FileTimeToSystemTime;
+
+    /// 1601-01-01 与 1970-01-01 之间相差的 100ns tick 数。
+    const EPOCH_OFFSET_TICKS: i64 = 116_444_736_000_000_000;
+    let ticks = ts
+        .checked_mul(10_000_000)?
+        .checked_add(EPOCH_OFFSET_TICKS)?;
+    if ticks < 0 {
+        return None;
+    }
+    let file_time = FILETIME {
+        dwLowDateTime: ticks as u32,
+        dwHighDateTime: (ticks >> 32) as u32,
+    };
+    let mut local_time = FILETIME {
+        dwLowDateTime: 0,
+        dwHighDateTime: 0,
+    };
+    let mut system_time = SYSTEMTIME::default();
+    // SAFETY: 两个 FFI 调用只写入我们提供的栈上结构体，指针在调用期间有效。
+    unsafe {
+        if FileTimeToLocalFileTime(&file_time, &mut local_time) == 0 {
+            return None;
+        }
+        if FileTimeToSystemTime(&local_time, &mut system_time) == 0 {
+            return None;
+        }
+    }
+    Some(Civil {
+        year: system_time.wYear as i32,
+        month: system_time.wMonth as u32,
+        day: system_time.wDay as u32,
+        hour: system_time.wHour as u32,
+        minute: system_time.wMinute as u32,
+    })
+}
+
+/// 非 Windows 回退：按 UTC 换算（本项目交付目标为 Windows，仅供跨平台测试）。
+#[cfg(not(target_os = "windows"))]
+pub(crate) fn local_civil(ts: i64) -> Option<Civil> {
+    let days = ts.div_euclid(86_400);
+    let secs = ts.rem_euclid(86_400);
+    let (year, month, day) = civil_from_days(days);
+    Some(Civil {
+        year,
+        month,
+        day,
+        hour: (secs / 3600) as u32,
+        minute: ((secs % 3600) / 60) as u32,
+    })
+}
+
+const EN_MONTH_ABBR: [&str; 12] = [
+    "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+];
+const EN_MONTH_FULL: [&str; 12] = [
+    "January", "February", "March", "April", "May", "June", "July", "August", "September",
+    "October", "November", "December",
+];
+
+/// 两个消息时间戳是否跨越本机自然日；任一为 0（旧记录）时不产生分组。
+pub(crate) fn is_newer_day(prev_ts: i64, ts: i64) -> bool {
+    if prev_ts <= 0 || ts <= 0 {
+        return false;
+    }
+    match (local_civil(prev_ts), local_civil(ts)) {
+        (Some(prev), Some(cur)) => prev.day_key() != cur.day_key(),
+        _ => false,
+    }
+}
+
+fn locale_is_zh() -> bool {
+    rust_i18n::locale().starts_with("zh")
+}
+
+fn day_delta(c: Civil, today: Civil) -> i64 {
+    days_from_civil(today.year, today.month, today.day)
+        - days_from_civil(c.year, c.month, c.day)
+}
+
+/// 气泡 meta 时间：今天只显 HH:MM；昨天加“昨天/Yesterday”；今年显月日；
+/// 跨年补年份。`ts <= 0`（无时间戳的旧记录）返回空串，UI 隐藏时间。
+pub(crate) fn bubble_time(ts: i64) -> String {
+    if ts <= 0 {
+        return String::new();
+    }
+    let (Some(c), Some(today)) = (local_civil(ts), local_civil(now_secs())) else {
+        return String::new();
+    };
+    format_bubble(c, today, locale_is_zh())
+}
+
+fn format_bubble(c: Civil, today: Civil, zh: bool) -> String {
+    let hm = c.hm();
+    match day_delta(c, today) {
+        0 => hm,
+        1 => {
+            if zh {
+                format!("昨天 {hm}")
+            } else {
+                format!("Yesterday {hm}")
+            }
+        }
+        _ if c.year == today.year => {
+            if zh {
+                format!("{}月{}日 {hm}", c.month, c.day)
+            } else {
+                format!(
+                    "{} {}, {hm}",
+                    EN_MONTH_ABBR[c.month as usize - 1],
+                    c.day
+                )
+            }
+        }
+        _ => format!("{}/{}/{} {}", c.year, c.month, c.day, hm),
+    }
+}
+
+/// 会话列表右侧时间：今天 HH:MM；昨天“昨天/Yesterday”；今年 M/D 或 Mon D；
+/// 跨年 Y/M/D。
+pub(crate) fn list_time(ts: i64) -> String {
+    if ts <= 0 {
+        return String::new();
+    }
+    let (Some(c), Some(today)) = (local_civil(ts), local_civil(now_secs())) else {
+        return String::new();
+    };
+    format_list(c, today, locale_is_zh())
+}
+
+fn format_list(c: Civil, today: Civil, zh: bool) -> String {
+    match day_delta(c, today) {
+        0 => c.hm(),
+        1 => {
+            if zh {
+                "昨天".to_string()
+            } else {
+                "Yesterday".to_string()
+            }
+        }
+        _ if c.year == today.year => {
+            if zh {
+                format!("{}/{}", c.month, c.day)
+            } else {
+                format!("{} {}", EN_MONTH_ABBR[c.month as usize - 1], c.day)
+            }
+        }
+        _ => format!("{}/{}/{}", c.year, c.month, c.day),
+    }
+}
+
+/// 消息流中的日期分隔标签：今天/昨天/月日（英文全名）/跨年完整日期。
+pub(crate) fn date_separator(ts: i64) -> String {
+    if ts <= 0 {
+        return String::new();
+    }
+    let (Some(c), Some(today)) = (local_civil(ts), local_civil(now_secs())) else {
+        return String::new();
+    };
+    format_separator(c, today, locale_is_zh())
+}
+
+fn format_separator(c: Civil, today: Civil, zh: bool) -> String {
+    match day_delta(c, today) {
+        0 => {
+            if zh {
+                "今天".to_string()
+            } else {
+                "Today".to_string()
+            }
+        }
+        1 => {
+            if zh {
+                "昨天".to_string()
+            } else {
+                "Yesterday".to_string()
+            }
+        }
+        _ if c.year == today.year => {
+            if zh {
+                format!("{}月{}日", c.month, c.day)
+            } else {
+                format!(
+                    "{} {}",
+                    EN_MONTH_FULL[c.month as usize - 1],
+                    c.day
+                )
+            }
+        }
+        _ => {
+            if zh {
+                format!("{}年{}月{}日", c.year, c.month, c.day)
+            } else {
+                format!(
+                    "{} {}, {}",
+                    EN_MONTH_FULL[c.month as usize - 1],
+                    c.day,
+                    c.year
+                )
+            }
+        }
+    }
+}
+
 fn persist_history(path: &PathBuf, messages: &[ChatMessage]) -> std::io::Result<()> {
     let json = serde_json::to_string(messages).map_err(std::io::Error::other)?;
     if let Some(parent) = path.parent() {
@@ -1040,5 +1316,110 @@ mod tests {
         let state = CoreState::new();
         assert!(!packet_header_echoes_self(&state, "", ""));
         assert!(!packet_header_echoes_self(&state, "台式机", "DESKTOP-ABC"));
+    }
+
+    /// 公历换算：epoch 原点、闰日与 civil/days 互逆。
+    #[test]
+    fn civil_conversion_roundtrips() {
+        assert_eq!(civil_from_days(0), (1970, 1, 1));
+        assert_eq!(days_from_civil(1970, 1, 1), 0);
+        // 2024 是闰年，2 月 29 日存在。
+        assert_eq!(days_from_civil(2024, 2, 29), 19782);
+        assert_eq!(civil_from_days(19782), (2024, 2, 29));
+        // 跨月/跨年/闰日样本互逆。
+        for (y, m, d) in [
+            (2023, 12, 31),
+            (2024, 1, 1),
+            (2024, 2, 28),
+            (2024, 3, 1),
+            (2025, 6, 15),
+            (2000, 2, 29),
+            (1999, 3, 1),
+        ] {
+            let days = days_from_civil(y, m, d);
+            assert_eq!(civil_from_days(days), (y, m, d), "roundtrip {y}-{m}-{d}");
+        }
+    }
+
+    fn c(year: i32, month: u32, day: u32, hour: u32, minute: u32) -> Civil {
+        Civil {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+        }
+    }
+
+    /// 气泡时间：今天 HH:MM；昨天带前缀；今年带月日；跨年带年份。中英双语。
+    #[test]
+    fn bubble_time_formats() {
+        let today = c(2025, 3, 10, 14, 32);
+        assert_eq!(format_bubble(c(2025, 3, 10, 9, 5), today, true), "09:05");
+        assert_eq!(format_bubble(c(2025, 3, 10, 9, 5), today, false), "09:05");
+        assert_eq!(
+            format_bubble(c(2025, 3, 9, 23, 59), today, true),
+            "昨天 23:59"
+        );
+        assert_eq!(
+            format_bubble(c(2025, 3, 9, 23, 59), today, false),
+            "Yesterday 23:59"
+        );
+        assert_eq!(
+            format_bubble(c(2025, 1, 2, 9, 5), today, true),
+            "1月2日 09:05"
+        );
+        assert_eq!(
+            format_bubble(c(2025, 1, 2, 9, 5), today, false),
+            "Jan 2, 09:05"
+        );
+        assert_eq!(
+            format_bubble(c(2024, 12, 31, 23, 59), today, true),
+            "2024/12/31 23:59"
+        );
+        assert_eq!(
+            format_bubble(c(2024, 12, 31, 23, 59), today, false),
+            "2024/12/31 23:59"
+        );
+    }
+
+    /// 会话列表时间：昨天只显“昨天”，今年显短日期，跨年显完整数字日期。
+    #[test]
+    fn list_time_formats() {
+        let today = c(2025, 3, 10, 8, 0);
+        assert_eq!(format_list(c(2025, 3, 10, 8, 0), today, true), "08:00");
+        assert_eq!(format_list(c(2025, 3, 9, 8, 0), today, true), "昨天");
+        assert_eq!(format_list(c(2025, 3, 9, 8, 0), today, false), "Yesterday");
+        assert_eq!(format_list(c(2025, 1, 2, 8, 0), today, true), "1/2");
+        assert_eq!(format_list(c(2025, 1, 2, 8, 0), today, false), "Jan 2");
+        assert_eq!(format_list(c(2024, 12, 31, 8, 0), today, true), "2024/12/31");
+    }
+
+    /// 日期分隔标签：今天/昨天/月日/跨年，英文使用月份全名。
+    #[test]
+    fn separator_formats() {
+        let today = c(2025, 3, 10, 8, 0);
+        assert_eq!(format_separator(today, today, true), "今天");
+        assert_eq!(format_separator(today, today, false), "Today");
+        assert_eq!(
+            format_separator(c(2025, 3, 9, 8, 0), today, true),
+            "昨天"
+        );
+        assert_eq!(
+            format_separator(c(2025, 1, 2, 8, 0), today, true),
+            "1月2日"
+        );
+        assert_eq!(
+            format_separator(c(2025, 1, 2, 8, 0), today, false),
+            "January 2"
+        );
+        assert_eq!(
+            format_separator(c(2024, 12, 31, 8, 0), today, true),
+            "2024年12月31日"
+        );
+        assert_eq!(
+            format_separator(c(2024, 12, 31, 8, 0), today, false),
+            "December 31, 2024"
+        );
     }
 }
