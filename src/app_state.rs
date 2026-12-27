@@ -160,18 +160,12 @@ pub enum StateDelta {
         has_more: HashMap<SocketAddr, bool>,
     },
     /// 在线用户变化（自条目始终包含在内，显示名即配置昵称）。
-    UsersChanged {
-        users: Vec<OnlineUser>,
-    },
+    UsersChanged { users: Vec<OnlineUser> },
     /// 追加一条消息（收到的文本/文件请求、成功发出的消息）。
-    MessageAdded {
-        message: ChatMessage,
-    },
+    MessageAdded { message: ChatMessage },
     /// 单条消息字段更新（送达确认、传输进度、失败标记、重试成功）。
     /// 以 `message.id` 定位，接收方原地替换。
-    MessageUpdated {
-        message: ChatMessage,
-    },
+    MessageUpdated { message: ChatMessage },
     /// 上翻加载到的更早历史消息（chronological 序，prepend 到会话列表头部）。
     /// `has_more=false` 表示该会话已到底。
     MessagesLoaded {
@@ -180,10 +174,7 @@ pub enum StateDelta {
         has_more: bool,
     },
     /// 某会话未读数变化。
-    UnreadChanged {
-        addr: SocketAddr,
-        unread: u32,
-    },
+    UnreadChanged { addr: SocketAddr, unread: u32 },
     /// 设置已保存，UI 需刷新本地化文案。
     SettingsChanged,
 }
@@ -285,6 +276,12 @@ impl AppState {
         }
     }
 
+    /// 克隆整份核心状态供 MCP 查询工具构造 DTO。`CoreState` 派生了 Clone；
+    /// 锁只在克隆期间持有，调用方拿到快照后立即释放，绝不跨 `.await` 持锁。
+    pub fn clone_snapshot(&self) -> CoreState {
+        self.snapshot.lock().unwrap().clone()
+    }
+
     // ---- 下载任务注册表（原 logic::ACTIVE_DOWNLOADS） ----
 
     pub fn take_download(&self, key: &str) -> Option<JoinHandle<()>> {
@@ -310,7 +307,9 @@ impl AppState {
         let language = current_config.language;
 
         let me = Arc::clone(self);
-        tokio::spawn(async move { me.run_state_manager().await; });
+        tokio::spawn(async move {
+            me.run_state_manager().await;
+        });
 
         let me = Arc::clone(self);
         tokio::spawn(async move {
@@ -591,7 +590,12 @@ impl AppState {
                         let text = if is_dir {
                             t!("file.folder_prefix", name = name.clone()).to_string()
                         } else {
-                            t!("file.file_with_size", name = name.clone(), size = format_size(size)).to_string()
+                            t!(
+                                "file.file_with_size",
+                                name = name.clone(),
+                                size = format_size(size)
+                            )
+                            .to_string()
                         };
                         let msg = ChatMessage {
                             from: from_norm,
@@ -729,7 +733,9 @@ impl AppState {
                                     updated_message = Some(message.clone());
                                     log::info!(
                                         "FileServeFailed -> error set, to_norm={} pkt={:x} fid={:x}",
-                                        to_norm, packet_no, file_id
+                                        to_norm,
+                                        packet_no,
+                                        file_id
                                     );
                                 }
                                 break;
@@ -795,9 +801,7 @@ impl AppState {
                 }
                 StateCmd::AckTimeout { packet_no } => {
                     for message in state.messages.iter_mut().rev() {
-                        if message.is_me
-                            && message.packet_no == packet_no
-                            && message.file.is_none()
+                        if message.is_me && message.packet_no == packet_no && message.file.is_none()
                         {
                             if !message.delivered && !message.failed {
                                 message.failed = true;
@@ -834,7 +838,10 @@ impl AppState {
                             } else {
                                 message.from == from_norm
                             };
-                            if matched_peer && file.packet_no == packet_no && file.file_id == file_id {
+                            if matched_peer
+                                && file.packet_no == packet_no
+                                && file.file_id == file_id
+                            {
                                 file.received = progress;
                                 if let Some(name) = file_name {
                                     file.current_file = Some(name);
@@ -972,11 +979,7 @@ fn normalize_addr(addr: SocketAddr) -> SocketAddr {
 
 /// 消息所属会话：发出的看 `to`，收到的看 `from`（与 chat_shell::peer_addr 一致）。
 fn message_peer_addr(m: &ChatMessage) -> SocketAddr {
-    if m.is_me {
-        m.to
-    } else {
-        m.from
-    }
+    if m.is_me { m.to } else { m.from }
 }
 
 fn default_self_addr() -> SocketAddr {
@@ -1131,8 +1134,18 @@ const EN_MONTH_ABBR: [&str; 12] = [
     "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
 ];
 const EN_MONTH_FULL: [&str; 12] = [
-    "January", "February", "March", "April", "May", "June", "July", "August", "September",
-    "October", "November", "December",
+    "January",
+    "February",
+    "March",
+    "April",
+    "May",
+    "June",
+    "July",
+    "August",
+    "September",
+    "October",
+    "November",
+    "December",
 ];
 
 /// 两个消息时间戳是否跨越本机自然日；任一为 0（旧记录）时不产生分组。
@@ -1151,8 +1164,7 @@ fn locale_is_zh() -> bool {
 }
 
 fn day_delta(c: Civil, today: Civil) -> i64 {
-    days_from_civil(today.year, today.month, today.day)
-        - days_from_civil(c.year, c.month, c.day)
+    days_from_civil(today.year, today.month, today.day) - days_from_civil(c.year, c.month, c.day)
 }
 
 /// 气泡 meta 时间：今天只显 HH:MM；昨天加“昨天/Yesterday”；今年显月日；
@@ -1182,11 +1194,7 @@ fn format_bubble(c: Civil, today: Civil, zh: bool) -> String {
             if zh {
                 format!("{}月{}日 {hm}", c.month, c.day)
             } else {
-                format!(
-                    "{} {}, {hm}",
-                    EN_MONTH_ABBR[c.month as usize - 1],
-                    c.day
-                )
+                format!("{} {}, {hm}", EN_MONTH_ABBR[c.month as usize - 1], c.day)
             }
         }
         _ => format!("{}/{}/{} {}", c.year, c.month, c.day, hm),
@@ -1257,11 +1265,7 @@ fn format_separator(c: Civil, today: Civil, zh: bool) -> String {
             if zh {
                 format!("{}月{}日", c.month, c.day)
             } else {
-                format!(
-                    "{} {}",
-                    EN_MONTH_FULL[c.month as usize - 1],
-                    c.day
-                )
+                format!("{} {}", EN_MONTH_FULL[c.month as usize - 1], c.day)
             }
         }
         _ => {
@@ -1305,7 +1309,11 @@ mod tests {
         let state = state_with_self("台式机", "DESKTOP-ABC");
         assert!(packet_header_echoes_self(&state, "台式机", "DESKTOP-ABC"));
         // 仅用户名相同（常见于同 OS 账号）不算回显。
-        assert!(!packet_header_echoes_self(&state, "台式机", "Android-Phone"));
+        assert!(!packet_header_echoes_self(
+            &state,
+            "台式机",
+            "Android-Phone"
+        ));
         // 仅主机名相同不算回显。
         assert!(!packet_header_echoes_self(&state, "LOMO", "DESKTOP-ABC"));
     }
@@ -1392,7 +1400,10 @@ mod tests {
         assert_eq!(format_list(c(2025, 3, 9, 8, 0), today, false), "Yesterday");
         assert_eq!(format_list(c(2025, 1, 2, 8, 0), today, true), "1/2");
         assert_eq!(format_list(c(2025, 1, 2, 8, 0), today, false), "Jan 2");
-        assert_eq!(format_list(c(2024, 12, 31, 8, 0), today, true), "2024/12/31");
+        assert_eq!(
+            format_list(c(2024, 12, 31, 8, 0), today, true),
+            "2024/12/31"
+        );
     }
 
     /// 日期分隔标签：今天/昨天/月日/跨年，英文使用月份全名。
@@ -1401,14 +1412,8 @@ mod tests {
         let today = c(2025, 3, 10, 8, 0);
         assert_eq!(format_separator(today, today, true), "今天");
         assert_eq!(format_separator(today, today, false), "Today");
-        assert_eq!(
-            format_separator(c(2025, 3, 9, 8, 0), today, true),
-            "昨天"
-        );
-        assert_eq!(
-            format_separator(c(2025, 1, 2, 8, 0), today, true),
-            "1月2日"
-        );
+        assert_eq!(format_separator(c(2025, 3, 9, 8, 0), today, true), "昨天");
+        assert_eq!(format_separator(c(2025, 1, 2, 8, 0), today, true), "1月2日");
         assert_eq!(
             format_separator(c(2025, 1, 2, 8, 0), today, false),
             "January 2"

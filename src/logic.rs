@@ -14,6 +14,12 @@ use tokio::runtime::{Builder, Handle};
 static RUNTIME_HANDLE: OnceCell<Handle> = OnceCell::new();
 static STARTED: OnceCell<()> = OnceCell::new();
 
+/// 供 MCP Hub 等模块把异步服务任务投递到应用唯一的 tokio runtime。
+/// 未启动时返回 `None`（调用方应回退到 `Handle::try_current()` 或放弃）。
+pub fn runtime_handle() -> Option<Handle> {
+    RUNTIME_HANDLE.get().cloned()
+}
+
 fn download_key(from: SocketAddr, packet_no: u32, file_id: u32) -> String {
     format!("{}-{}-{}", from, packet_no, file_id)
 }
@@ -49,6 +55,9 @@ pub fn ensure_started() {
             let _ = RUNTIME_HANDLE.set(runtime.handle().clone());
             runtime.block_on(async {
                 app_state.init();
+                // 按 config.toml 的 [mcp] 段决定是否启动环回 MCP 服务；
+                // bootstrap 内部只做绑定/spawn，不会阻塞后面的保活 pending。
+                crate::mcp::bootstrap_from_config(Arc::clone(&app_state)).await;
                 pending::<()>().await;
             });
         });
@@ -71,6 +80,37 @@ pub fn shutdown() {
     std::process::exit(0);
 }
 
+/// Core text-send operation shared by the UI fire-and-forget wrapper and the
+/// MCP tools. It always records an outgoing bubble (marked failed on network
+/// error) and returns the assigned packet number on success.
+pub async fn send_text_outcome(
+    to: SocketAddr,
+    text: String,
+    app_state: &Arc<AppState>,
+) -> Result<u32, String> {
+    let service = ipmsg_core::service();
+    let sent = service.send_message(to, text.clone()).await;
+    if let Err(err) = &sent {
+        log::warn!("send_message to {} failed: {}", to, err);
+    }
+    if let Some(me) = app_state.get_self_addr_info() {
+        let msg = ChatMessage {
+            from: me.addr,
+            to,
+            is_me: true,
+            text,
+            ts: crate::app_state::now_secs(),
+            file: None,
+            failed: sent.is_err(),
+            packet_no: sent.as_ref().copied().unwrap_or(0),
+            delivered: false,
+            id: 0,
+        };
+        app_state.dispatch(StateCmd::PushOutgoing(msg));
+    }
+    sent.map_err(|e| e.to_string())
+}
+
 pub fn send_text(to: SocketAddr, text: String, app_state: &Arc<AppState>) {
     if text.trim().is_empty() {
         return;
@@ -81,27 +121,93 @@ pub fn send_text(to: SocketAddr, text: String, app_state: &Arc<AppState>) {
     let app_state = Arc::clone(app_state);
 
     handle.spawn(async move {
-        let service = ipmsg_core::service();
-        let sent = service.send_message(to, text.clone()).await;
-        if let Err(err) = &sent {
-            log::warn!("send_message to {} failed: {}", to, err);
-        }
-        if let Some(me) = app_state.get_self_addr_info() {
-            let msg = ChatMessage {
-                from: me.addr,
-                to,
-                is_me: true,
-                text,
-                ts: crate::app_state::now_secs(),
-                file: None,
-                failed: sent.is_err(),
-                packet_no: sent.unwrap_or(0),
-                delivered: false,
-                id: 0,
-            };
-            app_state.dispatch(StateCmd::PushOutgoing(msg));
-        }
+        let _ = send_text_outcome(to, text, &app_state).await;
     });
+}
+
+/// Core file-batch send operation shared by the UI wrapper and MCP tools.
+/// `send_files` is all-or-nothing (one SENDMSG for the batch); on failure a
+/// retryable failed bubble is surfaced for every path. On success the accepted
+/// file metadata is returned for the MCP receipt.
+pub async fn send_files_outcome(
+    to: SocketAddr,
+    paths: Vec<String>,
+    app_state: &Arc<AppState>,
+) -> Result<Vec<ipmsg_core::SentFileMeta>, String> {
+    let service = ipmsg_core::service();
+    let send_result = service.send_files(to, paths.clone()).await;
+    if let Err(err) = &send_result {
+        log::warn!("send_files to {} failed: {}", to, err);
+    }
+    if let Some(me) = app_state.get_self_addr_info() {
+        match &send_result {
+            Ok(sent_items) => {
+                for item in sent_items {
+                    let msg = ChatMessage {
+                        from: me.addr,
+                        to,
+                        is_me: true,
+                        text: String::new(),
+                        ts: crate::app_state::now_secs(),
+                        file: Some(FileInfo {
+                            packet_no: item.packet_no,
+                            file_id: item.file_id,
+                            name: item.name.clone(),
+                            size: item.size,
+                            saved: false,
+                            received: 0,
+                            is_dir: false,
+                            local_path: Some(item.path.clone()),
+                            current_file: None,
+                            error: false,
+                            canceled: false,
+                            sending: false,
+                        }),
+                        failed: false,
+                        packet_no: item.packet_no,
+                        delivered: false,
+                        id: 0,
+                    };
+                    app_state.dispatch(StateCmd::PushOutgoing(msg));
+                }
+            }
+            Err(_) => {
+                // send_files is all-or-nothing (one SENDMSG for the batch),
+                // so every path failed. Surface one retryable failed bubble
+                // per path (P0-5 in docs/architecture.md).
+                for path in &paths {
+                    let (name, size, is_dir) = file_meta(path);
+                    let msg = ChatMessage {
+                        from: me.addr,
+                        to,
+                        is_me: true,
+                        text: String::new(),
+                        ts: crate::app_state::now_secs(),
+                        file: Some(FileInfo {
+                            packet_no: 0,
+                            file_id: 0,
+                            name,
+                            size,
+                            saved: false,
+                            received: 0,
+                            is_dir,
+                            local_path: Some(path.clone()),
+                            current_file: None,
+                            error: false,
+                            canceled: false,
+                            sending: false,
+                        }),
+                        failed: true,
+                        packet_no: 0,
+                        delivered: false,
+                        id: 0,
+                    };
+                    app_state.dispatch(StateCmd::PushOutgoing(msg));
+                }
+            }
+        }
+    }
+    send_result.map_err(|e| e.to_string())
 }
 
 pub fn send_files(to: SocketAddr, paths: Vec<String>, app_state: &Arc<AppState>) {
@@ -114,80 +220,86 @@ pub fn send_files(to: SocketAddr, paths: Vec<String>, app_state: &Arc<AppState>)
     let app_state = Arc::clone(app_state);
 
     handle.spawn(async move {
-        let service = ipmsg_core::service();
-        let send_result = service.send_files(to, paths.clone()).await;
-        if let Err(err) = &send_result {
-            log::warn!("send_files to {} failed: {}", to, err);
-        }
-        if let Some(me) = app_state.get_self_addr_info() {
-            match send_result {
-                Ok(sent_items) => {
-                    for item in sent_items {
-                        let msg = ChatMessage {
-                            from: me.addr,
-                            to,
-                            is_me: true,
-                            text: String::new(),
-                            ts: crate::app_state::now_secs(),
-                            file: Some(FileInfo {
-                                packet_no: item.packet_no,
-                                file_id: item.file_id,
-                                name: item.name,
-                                size: item.size,
-                                saved: false,
-                                received: 0,
-                                is_dir: false,
-                                local_path: Some(item.path),
-                                current_file: None,
-                                error: false,
-                                canceled: false,
-                                sending: false,
-                            }),
-                            failed: false,
-                            packet_no: item.packet_no,
-                            delivered: false,
-                            id: 0,
-                        };
-                        app_state.dispatch(StateCmd::PushOutgoing(msg));
-                    }
-                }
-                Err(_) => {
-                    // send_files is all-or-nothing (one SENDMSG for the batch),
-                    // so every path failed. Surface one retryable failed bubble
-                    // per path (P0-5 in docs/architecture.md).
-                    for path in &paths {
-                        let (name, size, is_dir) = file_meta(path);
-                        let msg = ChatMessage {
-                            from: me.addr,
-                            to,
-                            is_me: true,
-                            text: String::new(),
-                            ts: crate::app_state::now_secs(),
-                            file: Some(FileInfo {
-                                packet_no: 0,
-                                file_id: 0,
-                                name,
-                                size,
-                                saved: false,
-                                received: 0,
-                                is_dir,
-                                local_path: Some(path.clone()),
-                                current_file: None,
-                                error: false,
-                                canceled: false,
-                                sending: false,
-                            }),
-                            failed: true,
-                            packet_no: 0,
-                            delivered: false,
-                            id: 0,
-                        };
-                        app_state.dispatch(StateCmd::PushOutgoing(msg));
-                    }
+        let _ = send_files_outcome(to, paths, &app_state).await;
+    });
+}
+
+/// Core folder-send operation shared by the UI wrapper and MCP tools. On
+/// success the advertised folder metadata is returned for the MCP receipt; on
+/// failure a retryable failed bubble keeps the local path.
+pub async fn send_folder_outcome(
+    to: SocketAddr,
+    path: String,
+    app_state: &Arc<AppState>,
+) -> Result<ipmsg_core::SentFileMeta, String> {
+    let service = ipmsg_core::service();
+    let send_result = service.send_folder(to, path.clone()).await;
+    if let Err(err) = &send_result {
+        log::warn!("send_folder to {} failed: {}", to, err);
+    }
+    if let Some(me) = app_state.get_self_addr_info() {
+        let msg = match &send_result {
+            Ok(item) => ChatMessage {
+                from: me.addr,
+                to,
+                is_me: true,
+                text: t!("file.folder_prefix", name = item.name.clone()).to_string(),
+                ts: crate::app_state::now_secs(),
+                file: Some(FileInfo {
+                    packet_no: item.packet_no,
+                    file_id: item.file_id,
+                    name: item.name.clone(),
+                    size: item.size,
+                    saved: false,
+                    received: 0,
+                    is_dir: item.is_dir,
+                    local_path: Some(item.path.clone()),
+                    current_file: None,
+                    error: false,
+                    canceled: false,
+                    sending: false,
+                }),
+                failed: false,
+                packet_no: item.packet_no,
+                delivered: false,
+                id: 0,
+            },
+            Err(_) => {
+                // Keep the local path so the failed bubble can offer retry.
+                let name = PathBuf::from(&path)
+                    .file_name()
+                    .map(|s| s.to_string_lossy().into_owned())
+                    .unwrap_or_else(|| path.clone());
+                ChatMessage {
+                    from: me.addr,
+                    to,
+                    is_me: true,
+                    text: String::new(),
+                    ts: crate::app_state::now_secs(),
+                    file: Some(FileInfo {
+                        packet_no: 0,
+                        file_id: 0,
+                        name,
+                        size: 0,
+                        saved: false,
+                        received: 0,
+                        is_dir: true,
+                        local_path: Some(path.clone()),
+                        current_file: None,
+                        error: false,
+                        canceled: false,
+                        sending: false,
+                    }),
+                    failed: true,
+                    packet_no: 0,
+                    delivered: false,
+                    id: 0,
                 }
             }
-        }
-    });
+        };
+        app_state.dispatch(StateCmd::PushOutgoing(msg));
+    }
+    send_result.map_err(|e| e.to_string())
 }
 
 pub fn send_folder(to: SocketAddr, path: String, app_state: &Arc<AppState>) {
@@ -200,73 +312,7 @@ pub fn send_folder(to: SocketAddr, path: String, app_state: &Arc<AppState>) {
     let app_state = Arc::clone(app_state);
 
     handle.spawn(async move {
-        let service = ipmsg_core::service();
-        let send_result = service.send_folder(to, path.clone()).await;
-        if let Err(err) = &send_result {
-            log::warn!("send_folder to {} failed: {}", to, err);
-        }
-        if let Some(me) = app_state.get_self_addr_info() {
-            let msg = match send_result {
-                Ok(item) => ChatMessage {
-                    from: me.addr,
-                    to,
-                    is_me: true,
-                    text: t!("file.folder_prefix", name = item.name.clone()).to_string(),
-                    ts: crate::app_state::now_secs(),
-                    file: Some(FileInfo {
-                        packet_no: item.packet_no,
-                        file_id: item.file_id,
-                        name: item.name,
-                        size: item.size,
-                        saved: false,
-                        received: 0,
-                        is_dir: item.is_dir,
-                        local_path: Some(item.path),
-                        current_file: None,
-                        error: false,
-                        canceled: false,
-                        sending: false,
-                    }),
-                    failed: false,
-                    packet_no: item.packet_no,
-                    delivered: false,
-                    id: 0,
-                },
-                Err(_) => {
-                    // Keep the local path so the failed bubble can offer retry.
-                    let name = PathBuf::from(&path)
-                        .file_name()
-                        .map(|s| s.to_string_lossy().into_owned())
-                        .unwrap_or_else(|| path.clone());
-                    ChatMessage {
-                        from: me.addr,
-                        to,
-                        is_me: true,
-                        text: String::new(),
-                        ts: crate::app_state::now_secs(),
-                        file: Some(FileInfo {
-                            packet_no: 0,
-                            file_id: 0,
-                            name,
-                            size: 0,
-                            saved: false,
-                            received: 0,
-                            is_dir: true,
-                            local_path: Some(path),
-                            current_file: None,
-                            error: false,
-                            canceled: false,
-                            sending: false,
-                        }),
-                        failed: true,
-                        packet_no: 0,
-                        delivered: false,
-                        id: 0,
-                    }
-                }
-            };
-            app_state.dispatch(StateCmd::PushOutgoing(msg));
-        }
+        let _ = send_folder_outcome(to, path, &app_state).await;
     });
 }
 
@@ -288,10 +334,7 @@ pub fn retry_message(
         let service = ipmsg_core::service();
         let (ok, packet_no, file_id) = if let Some((path, is_dir)) = file {
             let send_result = if is_dir {
-                service
-                    .send_folder(to, path)
-                    .await
-                    .map(|item| vec![item])
+                service.send_folder(to, path).await.map(|item| vec![item])
             } else {
                 service.send_files(to, vec![path]).await
             };
@@ -343,24 +386,25 @@ pub fn download_file(
     let join = handle.spawn(async move {
         let service = ipmsg_core::service();
         let mut last_update = Instant::now();
-        let result = service.recv_file(from, packet_no, file_id, size, save_path, |progress| {
-            if last_update.elapsed() >= Duration::from_millis(100) || progress == size {
-                app_state_for_task.dispatch(StateCmd::UpdateProgress {
-                    from,
-                    file_id,
-                    packet_no,
-                    target_outgoing: Some(false),
-                    progress,
-                    file_name: None,
-                    local_path: None,
-                    saved: None,
-                    error: Some(false),
-                    canceled: None,
-                });
-                last_update = Instant::now();
-            }
-        })
-        .await;
+        let result = service
+            .recv_file(from, packet_no, file_id, size, save_path, |progress| {
+                if last_update.elapsed() >= Duration::from_millis(100) || progress == size {
+                    app_state_for_task.dispatch(StateCmd::UpdateProgress {
+                        from,
+                        file_id,
+                        packet_no,
+                        target_outgoing: Some(false),
+                        progress,
+                        file_name: None,
+                        local_path: None,
+                        saved: None,
+                        error: Some(false),
+                        canceled: None,
+                    });
+                    last_update = Instant::now();
+                }
+            })
+            .await;
 
         match result {
             Ok(_) => {
@@ -418,26 +462,33 @@ pub fn download_folder(
         let service = ipmsg_core::service();
         let mut last_update = Instant::now();
         let mut last_file_name = String::new();
-        let result = service.recv_folder(from, packet_no, file_id, save_path, |progress, current_file| {
-            let file_changed = current_file != last_file_name;
-            if file_changed || last_update.elapsed() >= Duration::from_millis(100) {
-                app_state_for_task.dispatch(StateCmd::UpdateProgress {
-                    from,
-                    file_id,
-                    packet_no,
-                    target_outgoing: Some(false),
-                    progress,
-                    file_name: Some(current_file.clone()),
-                    local_path: None,
-                    saved: None,
-                    error: Some(false),
-                    canceled: None,
-                });
-                last_file_name = current_file;
-                last_update = Instant::now();
-            }
-        })
-        .await;
+        let result = service
+            .recv_folder(
+                from,
+                packet_no,
+                file_id,
+                save_path,
+                |progress, current_file| {
+                    let file_changed = current_file != last_file_name;
+                    if file_changed || last_update.elapsed() >= Duration::from_millis(100) {
+                        app_state_for_task.dispatch(StateCmd::UpdateProgress {
+                            from,
+                            file_id,
+                            packet_no,
+                            target_outgoing: Some(false),
+                            progress,
+                            file_name: Some(current_file.clone()),
+                            local_path: None,
+                            saved: None,
+                            error: Some(false),
+                            canceled: None,
+                        });
+                        last_file_name = current_file;
+                        last_update = Instant::now();
+                    }
+                },
+            )
+            .await;
 
         match result {
             Ok(_) => {

@@ -80,6 +80,105 @@ pub struct UserConfig {
     pub group: String,
 }
 
+/// MCP 客户端权限角色：`full` 可调用全部工具；`readonly` 仅只读工具。
+#[derive(Debug, Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
+pub enum McpClientRole {
+    #[default]
+    #[serde(rename = "full")]
+    Full,
+    #[serde(rename = "readonly")]
+    Readonly,
+}
+
+/// 一个接入对外 MCP 服务的客户端，按 Bearer token 识别。
+/// 明文 token 只在创建/重置时由设置窗展示一次；配置中仅保存 SHA-256 哈希。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct McpClientConfig {
+    pub id: String,
+    pub name: String,
+    pub token_hash: String,
+    #[serde(default)]
+    pub role: McpClientRole,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub created_at: i64,
+}
+
+/// 对外 MCP 服务配置（仅环回 HTTP + Bearer 认证 + Host 校验）。
+#[derive(Debug, Serialize, Deserialize, Clone)]
+pub struct McpConfig {
+    /// 总开关；默认关闭，必须由用户在设置窗显式启用。
+    #[serde(default)]
+    pub enabled: bool,
+    /// 环回监听端口（默认 24260，避开飞鸽协议端口 2425）。
+    #[serde(default = "default_mcp_port")]
+    pub port: u16,
+    /// 已注册的多个 MCP 客户端（各自独立 token/角色/开关）。
+    #[serde(default)]
+    pub clients: Vec<McpClientConfig>,
+    /// 允许对话的对端规则：`"*"` 表示全部；否则为 `IP` / `IP:port` / 昵称。
+    #[serde(default = "default_allowed_peers")]
+    pub allowed_peers: Vec<String>,
+    /// 允许文件工具访问的本地目录根（canonicalize 前缀匹配）。
+    #[serde(default = "default_allowed_roots")]
+    pub allowed_roots: Vec<String>,
+    /// 每个客户端每分钟只读类工具调用上限。
+    #[serde(default = "default_rate_read")]
+    pub rate_read_per_min: u32,
+    /// 每个客户端每分钟写入类工具调用上限。
+    #[serde(default = "default_rate_write")]
+    pub rate_write_per_min: u32,
+    /// 单次文件发送/接收的大小上限（MB）。
+    #[serde(default = "default_max_file_mb")]
+    pub max_file_mb: u64,
+}
+
+fn default_true() -> bool {
+    true
+}
+fn default_mcp_port() -> u16 {
+    24260
+}
+fn default_allowed_peers() -> Vec<String> {
+    vec!["*".to_string()]
+}
+fn default_rate_read() -> u32 {
+    60
+}
+fn default_rate_write() -> u32 {
+    12
+}
+fn default_max_file_mb() -> u64 {
+    2048
+}
+fn default_allowed_roots() -> Vec<String> {
+    // 默认仅预填系统「下载」目录作为文件工具根；用户可在设置窗增删/清空。
+    let download = std::env::var_os("USERPROFILE")
+        .or_else(|| std::env::var_os("HOME"))
+        .map(PathBuf::from)
+        .map(|home| home.join("Downloads"));
+    match download {
+        Some(p) if p.is_dir() => vec![p.to_string_lossy().into_owned()],
+        _ => Vec::new(),
+    }
+}
+
+impl Default for McpConfig {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            port: default_mcp_port(),
+            clients: Vec::new(),
+            allowed_peers: default_allowed_peers(),
+            allowed_roots: default_allowed_roots(),
+            rate_read_per_min: default_rate_read(),
+            rate_write_per_min: default_rate_write(),
+            max_file_mb: default_max_file_mb(),
+        }
+    }
+}
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct AppConfig {
     pub user: UserConfig,
@@ -93,6 +192,9 @@ pub struct AppConfig {
     /// 外观主题（白天 / 深色 / 跟随系统）；旧配置缺失时默认跟随系统。
     #[serde(default)]
     pub theme: ThemeMode,
+    /// 对外 MCP 服务配置；旧配置缺失时得到安全默认（服务关闭）。
+    #[serde(default)]
+    pub mcp: McpConfig,
 }
 
 impl Default for AppConfig {
@@ -106,6 +208,7 @@ impl Default for AppConfig {
             ui_language: UiLanguage::default(),
             close_behavior: CloseBehavior::default(),
             theme: ThemeMode::default(),
+            mcp: McpConfig::default(),
         }
     }
 }
@@ -245,5 +348,76 @@ mod tests {
         assert!(text.contains("theme = \"light\""), "got: {text}");
         let parsed: ThemeWrapper = toml::from_str("theme = \"dark\"").unwrap();
         assert_eq!(parsed.theme, ThemeMode::Dark);
+    }
+
+    #[test]
+    fn missing_mcp_section_gets_safe_defaults() {
+        let cfg: AppConfig = toml::from_str(
+            r#"
+            [user]
+            username = "tester"
+            group = "g"
+            "#,
+        )
+        .unwrap();
+        // 默认必须关闭，端口固定，客户端为空，联系人策略为通配，限流有值。
+        assert!(!cfg.mcp.enabled);
+        assert_eq!(cfg.mcp.port, 24260);
+        assert!(cfg.mcp.clients.is_empty());
+        assert_eq!(cfg.mcp.allowed_peers, vec!["*".to_string()]);
+        assert_eq!(cfg.mcp.rate_read_per_min, 60);
+        assert_eq!(cfg.mcp.rate_write_per_min, 12);
+        assert_eq!(cfg.mcp.max_file_mb, 2048);
+    }
+
+    #[test]
+    fn mcp_client_role_uses_lowercase_names() {
+        #[derive(Serialize, Deserialize)]
+        struct RoleWrapper {
+            role: McpClientRole,
+        }
+        for (raw, expected) in [
+            ("\"full\"", McpClientRole::Full),
+            ("\"readonly\"", McpClientRole::Readonly),
+        ] {
+            let parsed: RoleWrapper = toml::from_str(&format!("role = {raw}")).unwrap();
+            assert_eq!(parsed.role, expected);
+        }
+        let text = toml::to_string(&RoleWrapper {
+            role: McpClientRole::Readonly,
+        })
+        .unwrap();
+        assert!(text.contains("role = \"readonly\""), "got: {text}");
+    }
+
+    #[test]
+    fn mcp_config_round_trip_preserves_clients_and_policy() {
+        let cfg = McpConfig {
+            enabled: true,
+            port: 25000,
+            clients: vec![McpClientConfig {
+                id: "abc123".to_string(),
+                name: "Trae".to_string(),
+                token_hash: "deadbeef".to_string(),
+                role: McpClientRole::Readonly,
+                enabled: false,
+                created_at: 123,
+            }],
+            allowed_peers: vec!["192.168.1.8:2425".to_string(), "alice".to_string()],
+            allowed_roots: vec!["D:\\shared".to_string()],
+            rate_read_per_min: 30,
+            rate_write_per_min: 5,
+            max_file_mb: 100,
+        };
+        let text = toml::to_string(&cfg).unwrap();
+        let parsed: McpConfig = toml::from_str(&text).unwrap();
+        assert_eq!(parsed.port, 25000);
+        assert_eq!(parsed.clients.len(), 1);
+        assert_eq!(parsed.clients[0].name, "Trae");
+        assert_eq!(parsed.clients[0].role, McpClientRole::Readonly);
+        assert!(!parsed.clients[0].enabled);
+        assert_eq!(parsed.allowed_peers.len(), 2);
+        assert_eq!(parsed.allowed_roots, vec!["D:\\shared".to_string()]);
+        assert_eq!(parsed.rate_read_per_min, 30);
     }
 }

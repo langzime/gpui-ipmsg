@@ -1,10 +1,10 @@
 #![allow(dead_code)]
 pub mod protocol;
-use protocol::*;
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use encoding_rs::{Encoding, GB18030, UTF_8};
 use get_if_addrs::get_if_addrs;
 use log::{info, warn};
+use protocol::*;
 use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
@@ -53,12 +53,7 @@ impl Packet {
     pub fn encode(&self, enc: TextEncoding) -> Vec<u8> {
         let s = format!(
             "{}:{}:{}:{}:{}:{}",
-            self.version,
-            self.packet_no,
-            self.username,
-            self.hostname,
-            self.command,
-            self.extra
+            self.version, self.packet_no, self.username, self.hostname, self.command, self.extra
         );
         info!("encode: {:?} ", s);
         encode_text(enc, &s)
@@ -77,7 +72,11 @@ pub fn parse_packet(buf: &[u8], enc: TextEncoding) -> Result<Packet> {
     let username = parts[2].to_string();
     let hostname = parts[3].to_string();
     let command = parts[4].trim().parse::<u32>()?;
-    let extra = if parts.len() >= 6 { parts[5].to_string() } else { String::new() };
+    let extra = if parts.len() >= 6 {
+        parts[5].to_string()
+    } else {
+        String::new()
+    };
     Ok(Packet {
         version,
         packet_no,
@@ -91,7 +90,10 @@ pub fn parse_packet(buf: &[u8], enc: TextEncoding) -> Result<Packet> {
 fn split_extra(extra: &str) -> (String, Vec<String>) {
     let mut iter = extra.split('\0');
     let main = iter.next().unwrap_or("").to_string();
-    let rest = iter.filter(|s| !s.is_empty()).map(|s| s.to_string()).collect();
+    let rest = iter
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
+        .collect();
     (main, rest)
 }
 
@@ -112,9 +114,9 @@ fn sanitize_wire_filename(name: &str) -> Option<&str> {
     }
     let stem = name.split('.').next().unwrap_or("");
     match stem.to_ascii_uppercase().as_str() {
-        "CON" | "PRN" | "AUX" | "NUL"
-        | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
-        | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9" => {
+        "CON" | "PRN" | "AUX" | "NUL" | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6"
+        | "COM7" | "COM8" | "COM9" | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6"
+        | "LPT7" | "LPT8" | "LPT9" => {
             return None;
         }
         _ => {}
@@ -182,9 +184,23 @@ fn parse_u64_auto_radix(s: &str) -> u64 {
 
 #[derive(Debug, Clone)]
 pub enum Event {
-    Online { user: String, group: String, host: String, addr: SocketAddr },
-    Offline { user: String, host: String, addr: SocketAddr },
-    Message { from: SocketAddr, user: String, host: String, text: String },
+    Online {
+        user: String,
+        group: String,
+        host: String,
+        addr: SocketAddr,
+    },
+    Offline {
+        user: String,
+        host: String,
+        addr: SocketAddr,
+    },
+    Message {
+        from: SocketAddr,
+        user: String,
+        host: String,
+        text: String,
+    },
     FileOffer {
         from: SocketAddr,
         user: String,
@@ -222,7 +238,10 @@ pub enum Event {
         from: SocketAddr,
         packet_no: u32,
     },
-    Unknown { from: SocketAddr, raw: String },
+    Unknown {
+        from: SocketAddr,
+        raw: String,
+    },
 }
 
 #[derive(Debug, Clone)]
@@ -314,7 +333,10 @@ impl Service {
         let (tx, _) = broadcast::channel(64);
         let net_config = detect_net();
         let ext_id_part = {
-            let t = SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let t = SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos();
             format!("{:016x}", t as u64)
         };
         Ok(Self {
@@ -424,9 +446,15 @@ impl Service {
                                             "recv BR_ENTRY id={} from {}@{} ({}) extra='{:?}'",
                                             p.packet_no, p.username, p.hostname, from, p.extra
                                         );
-                                        let (user, group) = parse_entry_extra(&p.username, &p.extra);
+                                        let (user, group) =
+                                            parse_entry_extra(&p.username, &p.extra);
                                         if me.addr_allowed(&from) {
-                                            let _ = tx_udp.send(Event::Online { user, group, host: p.hostname.clone(), addr: from });
+                                            let _ = tx_udp.send(Event::Online {
+                                                user,
+                                                group,
+                                                host: p.hostname.clone(),
+                                                addr: from,
+                                            });
                                         }
                                         let _ = me.send_ansentry(from).await;
                                     }
@@ -435,9 +463,15 @@ impl Service {
                                             "recv ANSENTRY id={} from {}@{} ({}) extra='{:?}'",
                                             p.packet_no, p.username, p.hostname, from, p.extra
                                         );
-                                        let (user, group) = parse_entry_extra(&p.username, &p.extra);
+                                        let (user, group) =
+                                            parse_entry_extra(&p.username, &p.extra);
                                         if me.addr_allowed(&from) {
-                                            let _ = tx_udp.send(Event::Online { user, group, host: p.hostname.clone(), addr: from });
+                                            let _ = tx_udp.send(Event::Online {
+                                                user,
+                                                group,
+                                                host: p.hostname.clone(),
+                                                addr: from,
+                                            });
                                         }
                                     }
                                     IPMSG_BR_EXIT => {
@@ -446,7 +480,11 @@ impl Service {
                                             p.packet_no, p.username, p.hostname, from
                                         );
                                         if me.addr_allowed(&from) {
-                                            let _ = tx_udp.send(Event::Offline { user: p.username.clone(), host: p.hostname.clone(), addr: from });
+                                            let _ = tx_udp.send(Event::Offline {
+                                                user: p.username.clone(),
+                                                host: p.hostname.clone(),
+                                                addr: from,
+                                            });
                                         }
                                     }
                                     IPMSG_SENDMSG => {
@@ -468,7 +506,14 @@ impl Service {
                                             seen_msgs.insert(key);
                                             info!(
                                                 "recv SENDMSG id={} from {}@{} ({}) sealed={} encrypted={} text='{}' ext={:?}",
-                                                p.packet_no, p.username, p.hostname, from, sealed, encrypted, main_text, ext
+                                                p.packet_no,
+                                                p.username,
+                                                p.hostname,
+                                                from,
+                                                sealed,
+                                                encrypted,
+                                                main_text,
+                                                ext
                                             );
                                             if me.addr_allowed(&from) {
                                                 let text = if encrypted {
@@ -476,7 +521,12 @@ impl Service {
                                                 } else {
                                                     main_text.clone()
                                                 };
-                                                let _ = tx_udp.send(Event::Message { from, user: p.username.clone(), host: p.hostname.clone(), text });
+                                                let _ = tx_udp.send(Event::Message {
+                                                    from,
+                                                    user: p.username.clone(),
+                                                    host: p.hostname.clone(),
+                                                    text,
+                                                });
                                                 if has_file {
                                                     let mut files = Vec::new();
                                                     for e in ext.iter() {
@@ -485,18 +535,23 @@ impl Service {
                                                             if item.is_empty() {
                                                                 continue;
                                                             }
-                                                            let parts: Vec<&str> = item.split(':').collect();
+                                                            let parts: Vec<&str> =
+                                                                item.split(':').collect();
                                                             if parts.len() < 5 {
                                                                 continue;
                                                             }
                                                             let id_str = parts[0].trim();
                                                             let fid = parse_u32_auto_radix(id_str);
                                                             let name = parts[1].replace("::", ":");
-                                                            let size = parse_u64_auto_radix(parts[2].trim());
+                                                            let size = parse_u64_auto_radix(
+                                                                parts[2].trim(),
+                                                            );
                                                             let attr_hex = parts[4].trim();
-                                                            let attr_val = parse_u32_auto_radix(attr_hex);
+                                                            let attr_val =
+                                                                parse_u32_auto_radix(attr_hex);
                                                             let file_type = attr_val & 0x000000ff;
-                                                            let is_dir = file_type == IPMSG_FILE_DIR;
+                                                            let is_dir =
+                                                                file_type == IPMSG_FILE_DIR;
                                                             files.push((fid, name, size, is_dir));
                                                         }
                                                     }
@@ -559,20 +614,26 @@ impl Service {
                                             String::from_utf8_lossy(data)
                                         );
                                         if me.addr_allowed(&from) {
-                                            let _ = tx_udp.send(Event::Unknown { from, raw: String::from_utf8_lossy(data).to_string() });
+                                            let _ = tx_udp.send(Event::Unknown {
+                                                from,
+                                                raw: String::from_utf8_lossy(data).to_string(),
+                                            });
                                         }
                                     }
                                 }
                             }
                             Err(e) => {
                                 warn!(
-                                            "failed to parse packet from {}: {} raw='{:?}'",
-                                            from,
-                                            e,
-                                            String::from_utf8_lossy(data)
-                                        );
+                                    "failed to parse packet from {}: {} raw='{:?}'",
+                                    from,
+                                    e,
+                                    String::from_utf8_lossy(data)
+                                );
                                 if me.addr_allowed(&from) {
-                                    let _ = tx_udp.send(Event::Unknown { from, raw: String::from_utf8_lossy(data).to_string() });
+                                    let _ = tx_udp.send(Event::Unknown {
+                                        from,
+                                        raw: String::from_utf8_lossy(data).to_string(),
+                                    });
                                 }
                             }
                         }
@@ -590,18 +651,16 @@ impl Service {
             }
         });
         tokio::spawn(async move {
-            let listener = match TcpListener::bind(SocketAddr::new(
-                IpAddr::V4(Ipv4Addr::UNSPECIFIED),
-                port,
-            ))
-            .await
-            {
-                Ok(l) => l,
-                Err(e) => {
-                    warn!("failed to bind TCP listener on {}: {}", port, e);
-                    return;
-                }
-            };
+            let listener =
+                match TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port))
+                    .await
+                {
+                    Ok(l) => l,
+                    Err(e) => {
+                        warn!("failed to bind TCP listener on {}: {}", port, e);
+                        return;
+                    }
+                };
             loop {
                 match listener.accept().await {
                     Ok((stream, addr)) => {
@@ -633,7 +692,9 @@ impl Service {
             extra,
         };
         let addr = self.broadcast_target();
-        self.socket.send_to(&self.encode_packet(&packet), addr).await?;
+        self.socket
+            .send_to(&self.encode_packet(&packet), addr)
+            .await?;
         info!("BR_ENTRY sent id={} to {}", packet.packet_no, addr);
         Ok(())
     }
@@ -647,7 +708,11 @@ impl Service {
             } else {
                 current
             };
-            let next = if current >= MAX_PACKET_NO { 1 } else { current + 1 };
+            let next = if current >= MAX_PACKET_NO {
+                1
+            } else {
+                current + 1
+            };
             if self
                 .packet_no_seq
                 .compare_exchange_weak(current, next, Ordering::Relaxed, Ordering::Relaxed)
@@ -669,7 +734,9 @@ impl Service {
             command: IPMSG_ANSENTRY,
             extra,
         };
-        self.socket.send_to(&self.encode_packet(&packet), to).await?;
+        self.socket
+            .send_to(&self.encode_packet(&packet), to)
+            .await?;
         Ok(())
     }
 
@@ -683,7 +750,9 @@ impl Service {
             command: IPMSG_RECVMSG,
             extra: packet_no.to_string(),
         };
-        self.socket.send_to(&self.encode_packet(&packet), to).await?;
+        self.socket
+            .send_to(&self.encode_packet(&packet), to)
+            .await?;
         info!(
             "RECVMSG sent id={} to {} packet_no={}",
             packet.packet_no, to, packet_no
@@ -701,7 +770,9 @@ impl Service {
             command: IPMSG_READMSG,
             extra: packet_no.to_string(),
         };
-        self.socket.send_to(&self.encode_packet(&packet), to).await?;
+        self.socket
+            .send_to(&self.encode_packet(&packet), to)
+            .await?;
         info!(
             "READMSG sent id={} to {} packet_no={}",
             packet.packet_no, to, packet_no
@@ -718,10 +789,7 @@ impl Service {
             if let SocketAddr::V4(v4) = addr {
                 let ip_str = v4.ip().to_string();
                 if !ip_str.starts_with(&prefix) {
-                    info!(
-                        "ignore packet from {} not in prefix {}",
-                        ip_str, prefix
-                    );
+                    info!("ignore packet from {} not in prefix {}", ip_str, prefix);
                     return false;
                 }
             }
@@ -764,7 +832,9 @@ impl Service {
             extra,
         };
         let addr = self.broadcast_target();
-        self.socket.send_to(&self.encode_packet(&packet), addr).await?;
+        self.socket
+            .send_to(&self.encode_packet(&packet), addr)
+            .await?;
         info!("BR_ENTRY sent id={} to {}", packet.packet_no, addr);
         Ok(())
     }
@@ -781,7 +851,9 @@ impl Service {
             extra,
         };
         let addr = self.broadcast_target();
-        self.socket.send_to(&self.encode_packet(&packet), addr).await?;
+        self.socket
+            .send_to(&self.encode_packet(&packet), addr)
+            .await?;
         info!("BR_EXIT sent id={} to {}", packet.packet_no, addr);
         Ok(())
     }
@@ -797,7 +869,9 @@ impl Service {
             command: IPMSG_BR_EXIT,
             extra,
         };
-        self.socket.send_to(&self.encode_packet(&packet), to).await?;
+        self.socket
+            .send_to(&self.encode_packet(&packet), to)
+            .await?;
         info!("BR_EXIT sent id={} to {}", packet.packet_no, to);
         Ok(())
     }
@@ -814,7 +888,9 @@ impl Service {
             command: IPMSG_SENDMSG | IPMSG_SENDCHECKOPT,
             extra: text,
         };
-        self.socket.send_to(&self.encode_packet(&packet), to).await?;
+        self.socket
+            .send_to(&self.encode_packet(&packet), to)
+            .await?;
         info!(
             "SENDMSG sent id={} to {} text='{}'",
             packet.packet_no, to, packet.extra
@@ -880,7 +956,9 @@ impl Service {
             command: IPMSG_SENDMSG | IPMSG_SENDCHECKOPT | IPMSG_FILEATTACHOPT,
             extra,
         };
-        self.socket.send_to(&self.encode_packet(&packet), to).await?;
+        self.socket
+            .send_to(&self.encode_packet(&packet), to)
+            .await?;
         info!(
             "SENDMSG(FILE) sent id={} to {} file='{}' size={}",
             packet.packet_no, to, path, file_size
@@ -888,7 +966,11 @@ impl Service {
         Ok(())
     }
 
-    pub async fn send_files(&self, to: SocketAddr, paths: Vec<String>) -> Result<Vec<SentFileMeta>> {
+    pub async fn send_files(
+        &self,
+        to: SocketAddr,
+        paths: Vec<String>,
+    ) -> Result<Vec<SentFileMeta>> {
         let (username, hostname) = self.current_user_identity();
 
         let mut valid_files = Vec::new();
@@ -973,10 +1055,14 @@ impl Service {
             command: IPMSG_SENDMSG | IPMSG_SENDCHECKOPT | IPMSG_FILEATTACHOPT,
             extra,
         };
-        self.socket.send_to(&self.encode_packet(&packet), to).await?;
+        self.socket
+            .send_to(&self.encode_packet(&packet), to)
+            .await?;
         info!(
             "SENDMSG(FILES) sent id={} to {} count={}",
-            packet.packet_no, to, valid_files.len()
+            packet.packet_no,
+            to,
+            valid_files.len()
         );
         Ok(sent_items)
     }
@@ -1040,7 +1126,9 @@ impl Service {
             command: IPMSG_SENDMSG | IPMSG_SENDCHECKOPT | IPMSG_FILEATTACHOPT,
             extra,
         };
-        self.socket.send_to(&self.encode_packet(&packet), to).await?;
+        self.socket
+            .send_to(&self.encode_packet(&packet), to)
+            .await?;
         info!(
             "SENDMSG(DIR) sent id={} to {} dir='{}'",
             packet.packet_no, to, dir
@@ -1139,7 +1227,10 @@ impl Service {
     where
         F: FnMut(u64) + Send,
     {
-        info!("recv_file start from {} packet_no={} file_id={}", from, packet_no, file_id);
+        info!(
+            "recv_file start from {} packet_no={} file_id={}",
+            from, packet_no, file_id
+        );
         let first_try = self
             .recv_file_once(
                 from,
@@ -1181,7 +1272,10 @@ impl Service {
     where
         F: FnMut(u64, String) + Send,
     {
-        info!("recv_folder start from {} packet_no={} file_id={}", from, packet_no, file_id);
+        info!(
+            "recv_folder start from {} packet_no={} file_id={}",
+            from, packet_no, file_id
+        );
         let mut stream = TcpStream::connect(from).await?;
         let (username, hostname) = self.current_user_identity();
         // For folder, extra format is packet_no:file_id:0 (same as file?)
@@ -1227,8 +1321,9 @@ impl Service {
                     break;
                 }
                 size_buf.push(b[0]);
-                if size_buf.len() > 10 { // Safety limit
-                     return Err(anyhow!("Header size too long"));
+                if size_buf.len() > 10 {
+                    // Safety limit
+                    return Err(anyhow!("Header size too long"));
                 }
             }
 
@@ -1247,20 +1342,23 @@ impl Service {
             let parts: Vec<&str> = header_str.split(':').collect();
 
             if parts.len() < 3 {
-                 return Err(anyhow!("Invalid folder header"));
+                return Err(anyhow!("Invalid folder header"));
             }
 
             // Handle potential leading colon (which results in empty first part)
-            let (filename, file_size_str, file_type_str) = if parts[0].is_empty() && parts.len() >= 4 {
-                 (parts[1], parts[2], parts[3])
-            } else if !parts[0].is_empty() && parts.len() >= 3 {
-                 (parts[0], parts[1], parts[2])
-            } else {
-                 return Err(anyhow!("Invalid folder header: {:?}", header_str));
-            };
+            let (filename, file_size_str, file_type_str) =
+                if parts[0].is_empty() && parts.len() >= 4 {
+                    (parts[1], parts[2], parts[3])
+                } else if !parts[0].is_empty() && parts.len() >= 3 {
+                    (parts[0], parts[1], parts[2])
+                } else {
+                    return Err(anyhow!("Invalid folder header: {:?}", header_str));
+                };
 
-            let file_size = u64::from_str_radix(file_size_str, 16).map_err(|e| anyhow!("Invalid file size: {} ({})", file_size_str, e))?;
-            let file_type = u32::from_str_radix(file_type_str, 16).map_err(|e| anyhow!("Invalid file type: {} ({})", file_type_str, e))?;
+            let file_size = u64::from_str_radix(file_size_str, 16)
+                .map_err(|e| anyhow!("Invalid file size: {} ({})", file_size_str, e))?;
+            let file_type = u32::from_str_radix(file_type_str, 16)
+                .map_err(|e| anyhow!("Invalid file type: {} ({})", file_type_str, e))?;
 
             let current_is_first = is_first_entry;
             is_first_entry = false;
@@ -1284,7 +1382,8 @@ impl Service {
                         let mut received = 0u64;
                         let mut buf = [0u8; 8192];
                         while received < file_size {
-                            let to_read = std::cmp::min(buf.len() as u64, file_size - received) as usize;
+                            let to_read =
+                                std::cmp::min(buf.len() as u64, file_size - received) as usize;
                             let n = reader.read(&mut buf[..to_read]).await?;
                             if n == 0 {
                                 return Err(anyhow!("Unexpected EOF during file content"));
@@ -1321,8 +1420,8 @@ impl Service {
                 }
                 IPMSG_FILE_RETPARENT => {
                     if filename == "." {
-                       // Some clients send "." for RETPARENT?
-                       // Just pop
+                        // Some clients send "." for RETPARENT?
+                        // Just pop
                     }
                     path_stack.pop();
                 }
@@ -1333,9 +1432,12 @@ impl Service {
                         let mut skipped = 0u64;
                         let mut buf = [0u8; 8192];
                         while skipped < file_size {
-                            let to_read = std::cmp::min(buf.len() as u64, file_size - skipped) as usize;
+                            let to_read =
+                                std::cmp::min(buf.len() as u64, file_size - skipped) as usize;
                             let n = reader.read(&mut buf[..to_read]).await?;
-                            if n == 0 { break; }
+                            if n == 0 {
+                                break;
+                            }
                             skipped += n as u64;
                         }
                     }
@@ -1406,13 +1508,13 @@ impl Service {
                         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
-                    let name = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("dir");
-                    self.write_dir_header(stream, name, IPMSG_FILE_DIR, 0, mtime).await?;
-                    self.send_dir_children(stream, path.clone(), cancel_token.clone()).await?;
-                    self.write_dir_header(stream, ".", IPMSG_FILE_RETPARENT, 0, 0).await?;
+                    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("dir");
+                    self.write_dir_header(stream, name, IPMSG_FILE_DIR, 0, mtime)
+                        .await?;
+                    self.send_dir_children(stream, path.clone(), cancel_token.clone())
+                        .await?;
+                    self.write_dir_header(stream, ".", IPMSG_FILE_RETPARENT, 0, 0)
+                        .await?;
                 } else if meta.is_file() {
                     let mtime = meta
                         .modified()
@@ -1420,10 +1522,7 @@ impl Service {
                         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
                         .map(|d| d.as_secs())
                         .unwrap_or(0);
-                    let name = path
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("file");
+                    let name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
                     // Never emit entries whose name we would refuse on the receive
                     // side (e.g. NTFS alternate data streams like "f.txt:ads").
                     if sanitize_wire_filename(name).is_none() {
@@ -1431,7 +1530,8 @@ impl Service {
                         continue;
                     }
                     let size = meta.len();
-                    self.write_dir_header(stream, name, IPMSG_FILE_REGULAR, size, mtime).await?;
+                    self.write_dir_header(stream, name, IPMSG_FILE_REGULAR, size, mtime)
+                        .await?;
                     let mut file = fs::File::open(&path).await?;
                     let mut buf = [0u8; 8192];
                     let mut sent: u64 = 0;
@@ -1464,10 +1564,7 @@ impl Service {
         if cancel_token.load(Ordering::SeqCst) {
             return Err(anyhow!("send canceled"));
         }
-        let root_name = root
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("dir");
+        let root_name = root.file_name().and_then(|s| s.to_str()).unwrap_or("dir");
         let meta = fs::metadata(root).await?;
         let mtime = meta
             .modified()
@@ -1475,9 +1572,12 @@ impl Service {
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map(|d| d.as_secs())
             .unwrap_or(0);
-        self.write_dir_header(stream, root_name, IPMSG_FILE_DIR, 0, mtime).await?;
-        self.send_dir_children(stream, root.clone(), cancel_token.clone()).await?;
-        self.write_dir_header(stream, ".", IPMSG_FILE_RETPARENT, 0, 0).await?;
+        self.write_dir_header(stream, root_name, IPMSG_FILE_DIR, 0, mtime)
+            .await?;
+        self.send_dir_children(stream, root.clone(), cancel_token.clone())
+            .await?;
+        self.write_dir_header(stream, ".", IPMSG_FILE_RETPARENT, 0, 0)
+            .await?;
         Ok(())
     }
 
@@ -1497,7 +1597,12 @@ impl Service {
     }
 
     pub fn cancel_send(&self, to: SocketAddr, packet_no: u32, file_id: u32) -> bool {
-        let removed = self.file_table.lock().unwrap().remove(&(packet_no, file_id)).is_some();
+        let removed = self
+            .file_table
+            .lock()
+            .unwrap()
+            .remove(&(packet_no, file_id))
+            .is_some();
         let token = self.send_cancel_token(to.ip(), packet_no, file_id);
         token.store(true, Ordering::SeqCst);
         removed
@@ -1527,7 +1632,10 @@ impl Service {
                 }
             };
             let offset = parse_u64_auto_radix(parts[2].trim());
-            info!("handle_tcp_file packet_no={:x} file_id={:x} offset={:x} {:?}", pkt_no, file_id, offset, entry);
+            info!(
+                "handle_tcp_file packet_no={:x} file_id={:x} offset={:x} {:?}",
+                pkt_no, file_id, offset, entry
+            );
             if let Some(entry) = entry {
                 // Only the peer the file was offered to may download it (P0-3).
                 // Compare by IP: the TCP client connects from an ephemeral port,
@@ -1535,7 +1643,10 @@ impl Service {
                 if entry.to != peer_addr.ip() {
                     warn!(
                         "denied GETFILEDATA ({:x},{:x}) from {}: not intended recipient {:?}",
-                        pkt_no, file_id, peer_addr.ip(), entry.to
+                        pkt_no,
+                        file_id,
+                        peer_addr.ip(),
+                        entry.to
                     );
                     return Err(anyhow!("file request not authorized"));
                 }
@@ -1628,7 +1739,10 @@ impl Service {
                 if entry.to != peer_addr.ip() {
                     warn!(
                         "denied GETDIRFILES ({:x},{:x}) from {}: not intended recipient {:?}",
-                        pkt_no, file_id, peer_addr.ip(), entry.to
+                        pkt_no,
+                        file_id,
+                        peer_addr.ip(),
+                        entry.to
                     );
                     return Err(anyhow!("file request not authorized"));
                 }
@@ -1644,8 +1758,9 @@ impl Service {
                         file_id,
                         is_dir: true,
                     });
-                    let send_result =
-                        self.send_dir_hierarchy(&mut stream, &entry.path, cancel_token.clone()).await;
+                    let send_result = self
+                        .send_dir_hierarchy(&mut stream, &entry.path, cancel_token.clone())
+                        .await;
                     if let Err(err) = send_result {
                         // 目录传输中断（对端中止接收等）：非我方主动取消时发失败事件。
                         if !cancel_token.load(Ordering::SeqCst) {
@@ -1746,11 +1861,17 @@ fn detect_net() -> Option<(String, Ipv4Addr)> {
         }
     }
     if let Some((ip, prefix, bcast)) = pref_192.into_iter().next() {
-        info!("auto net detect ip={} prefix={} broadcast={}", ip, prefix, bcast);
+        info!(
+            "auto net detect ip={} prefix={} broadcast={}",
+            ip, prefix, bcast
+        );
         return Some((prefix, bcast));
     }
     if let Some((ip, prefix, bcast)) = pref_other.into_iter().next() {
-        info!("auto net detect ip={} prefix={} broadcast={}", ip, prefix, bcast);
+        info!(
+            "auto net detect ip={} prefix={} broadcast={}",
+            ip, prefix, bcast
+        );
         return Some((prefix, bcast));
     }
     None

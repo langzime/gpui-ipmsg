@@ -1,13 +1,13 @@
 use super::ChatShell;
 use crate::chat_shell::design as ds;
-use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Icon, Sizable, StyledExt,
     button::{Button, ButtonVariants},
     scroll::ScrollableElement,
 };
-use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
 
 impl ChatShell {
     pub(super) fn render_chat_area(
@@ -22,10 +22,7 @@ impl ChatShell {
             let name = conv
                 .map(|c| c.name.clone())
                 .unwrap_or_else(|| t!("app.conversation").to_string());
-            let addr = self
-                .selected_id
-                .clone()
-                .unwrap_or_default();
+            let addr = self.selected_id.clone().unwrap_or_default();
             let messages = conv
                 .map(|c| ui.messages_for(&c.id).to_vec())
                 .unwrap_or_default();
@@ -169,9 +166,8 @@ impl ChatShell {
                     IconName::FileText
                 };
                 let transfer_active = !transfer.saved && !transfer.error && !transfer.canceled;
-                let openable = !transfer_active
-                    && transfer.local_path.is_some()
-                    && (is_me || transfer.saved);
+                let openable =
+                    !transfer_active && transfer.local_path.is_some() && (is_me || transfer.saved);
                 let mut file_card = div()
                     .h_flex()
                     .items_center()
@@ -200,15 +196,13 @@ impl ChatShell {
                             .items_center()
                             .justify_center()
                             .rounded(px(8.))
-                            .when(is_me, |this| {
-                                this.bg(ds::BUBBLE_ICON_BG())
-                            })
+                            .when(is_me, |this| this.bg(ds::BUBBLE_ICON_BG()))
                             .when(!is_me, |this| this.bg(ds::BRAND_SOFT()))
                             .child(
-                                Icon::new(icon).size(px(17.)).when(is_me, |i| {
-                                    i.text_color(ds::OWN_READ())
-                                })
-                                .when(!is_me, |i| i.text_color(ds::BRAND_HOVER())),
+                                Icon::new(icon)
+                                    .size(px(17.))
+                                    .when(is_me, |i| i.text_color(ds::OWN_READ()))
+                                    .when(!is_me, |i| i.text_color(ds::BRAND_HOVER())),
                             ),
                     )
                     .child(
@@ -260,11 +254,7 @@ impl ChatShell {
                 }
                 bubble = bubble.child(file_card);
             } else if !message.text.is_empty() {
-                let text_color = if is_me {
-                    ds::TEXT_STRONG()
-                } else {
-                    ds::TEXT()
-                };
+                let text_color = if is_me { ds::TEXT_STRONG() } else { ds::TEXT() };
                 if is_inline_text {
                     // 短消息：正文与时间/回执同一行，时间贴右下，气泡只有一行高。
                     let show_time = !time_label.is_empty();
@@ -412,7 +402,9 @@ impl ChatShell {
                 }
             }
 
-            if !message.failed && let Some(transfer) = &message.file {
+            if !message.failed
+                && let Some(transfer) = &message.file
+            {
                 let is_receiving = !transfer.saved
                     && !transfer.error
                     && !transfer.canceled
@@ -439,9 +431,8 @@ impl ChatShell {
                     if transfer.is_dir {
                         t!("transfer.receiving").to_string()
                     } else if transfer.size > 0 {
-                        let percent =
-                            ((transfer.received as f64 / transfer.size as f64) * 100.0)
-                                .clamp(0.0, 100.0);
+                        let percent = ((transfer.received as f64 / transfer.size as f64) * 100.0)
+                            .clamp(0.0, 100.0);
                         t!(
                             "transfer.receiving_progress",
                             received = transfer.received,
@@ -514,17 +505,14 @@ impl ChatShell {
                 if !is_me && !transfer.saved && !transfer.canceled && !is_receiving {
                     let transfer = transfer.clone();
                     footer = footer.child(
-                        Button::new(format!(
-                            "recv-{}-{}",
-                            transfer.packet_no, transfer.file_id
-                        ))
-                        .xsmall()
-                        .primary()
-                        .icon(IconName::Download)
-                        .label(t!("chat.receive").to_string())
-                        .on_click(cx.listener(move |this, _, window, cx| {
-                            this.receive_attachment(peer, transfer.clone(), window, cx);
-                        })),
+                        Button::new(format!("recv-{}-{}", transfer.packet_no, transfer.file_id))
+                            .xsmall()
+                            .primary()
+                            .icon(IconName::Download)
+                            .label(t!("chat.receive").to_string())
+                            .on_click(cx.listener(move |this, _, window, cx| {
+                                this.receive_attachment(peer, transfer.clone(), window, cx);
+                            })),
                     );
                 }
 
@@ -786,10 +774,7 @@ impl ChatShell {
                                             .items_center()
                                             .gap_1p5()
                                             .child(
-                                                div()
-                                                    .size(px(7.))
-                                                    .rounded_full()
-                                                    .bg(ds::SUCCESS()),
+                                                div().size(px(7.)).rounded_full().bg(ds::SUCCESS()),
                                             )
                                             .child(
                                                 div()

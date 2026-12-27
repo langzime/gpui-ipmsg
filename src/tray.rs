@@ -23,8 +23,8 @@ mod imp {
         Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent,
     };
     use windows_sys::Win32::UI::WindowsAndMessaging::{
-        GetForegroundWindow, IsIconic, IsWindowVisible, PostMessageW, SW_HIDE, SW_RESTORE,
-        SW_SHOW, SetForegroundWindow, ShowWindow, WM_CLOSE,
+        GetForegroundWindow, IsIconic, IsWindowVisible, PostMessageW, SW_HIDE, SW_RESTORE, SW_SHOW,
+        SetForegroundWindow, ShowWindow, WM_CLOSE,
     };
 
     /// 托盘菜单/弹窗明确选择“退出”后置位，关闭守卫据此放行。
@@ -58,12 +58,10 @@ mod imp {
                 _ => {}
             }));
 
-            MenuEvent::set_event_handler(Some(|event: MenuEvent| {
-                match event.id.0.as_str() {
-                    "tray-show" => show_main_window(),
-                    "tray-quit" => request_quit(),
-                    _ => {}
-                }
+            MenuEvent::set_event_handler(Some(|event: MenuEvent| match event.id.0.as_str() {
+                "tray-show" => show_main_window(),
+                "tray-quit" => request_quit(),
+                _ => {}
             }));
 
             let icon = build_icon(0).expect("build initial tray icon");
@@ -183,10 +181,8 @@ mod imp {
 
     fn build_menu() -> Menu {
         let menu = Menu::new();
-        let show_item =
-            MenuItem::with_id("tray-show", t!("tray.show").to_string(), true, None);
-        let quit_item =
-            MenuItem::with_id("tray-quit", t!("tray.quit").to_string(), true, None);
+        let show_item = MenuItem::with_id("tray-show", t!("tray.show").to_string(), true, None);
+        let quit_item = MenuItem::with_id("tray-quit", t!("tray.quit").to_string(), true, None);
         let _ = menu.append(&show_item);
         let _ = menu.append(&PredefinedMenuItem::separator());
         let _ = menu.append(&quit_item);
@@ -261,14 +257,7 @@ mod imp {
         [0b111, 0b101, 0b111, 0b001, 0b111], // 9
     ];
 
-    fn draw_glyph(
-        canvas: &mut Canvas,
-        digit: u8,
-        x: i32,
-        y: i32,
-        scale: i32,
-        color: [u8; 4],
-    ) {
+    fn draw_glyph(canvas: &mut Canvas, digit: u8, x: i32, y: i32, scale: i32, color: [u8; 4]) {
         let Some(rows) = GLYPH_3X5.get(digit as usize) else {
             return;
         };
@@ -321,10 +310,7 @@ mod imp {
             radius: i32,
             color: [u8; 4],
         ) {
-            let radius = radius
-                .min((x1 - x0 + 1) / 2)
-                .min((y1 - y0 + 1) / 2)
-                .max(0);
+            let radius = radius.min((x1 - x0 + 1) / 2).min((y1 - y0 + 1) / 2).max(0);
             for y in y0..=y1 {
                 for x in x0..=x1 {
                     let cx = x.clamp(x0 + radius, x1 - radius);

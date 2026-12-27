@@ -3,18 +3,19 @@
 #[macro_use]
 extern crate rust_i18n;
 
-use gpui_kit::*;
-use gpui_kit::component::{Root, TitleBar};
 use gpui_kit::assets::AllAssets;
+use gpui_kit::component::{Root, TitleBar};
+use gpui_kit::*;
 
 mod app_state;
-mod chat_shell;
 mod chat_area;
+mod chat_shell;
 mod config;
 mod conversation_list;
 mod input_area;
 mod ipmsg_core;
 mod logic;
+mod mcp;
 mod sidebar;
 mod tray;
 pub(crate) use chat_shell::ChatShell;
@@ -37,11 +38,7 @@ fn main() {
         // 使用 gpui-component TitleBar 配套选项：Windows 下去掉原生标题栏，
         // 由应用内全宽 Chrome 标题栏绘制品牌区与最小化/最大化/关闭按钮。
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(
-                None,
-                size(px(1000.), px(660.)),
-                cx,
-            )),
+            window_bounds: Some(WindowBounds::centered(None, size(px(1000.), px(660.)), cx)),
             ..TitleBar::window_options()
         };
 

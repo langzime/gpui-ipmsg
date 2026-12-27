@@ -1,12 +1,12 @@
 use super::ChatShell;
 use crate::chat_shell::design as ds;
-use gpui_kit::*;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Disableable, Icon, Sizable, StyledExt,
     button::{Button, ButtonVariants},
     input::Textarea,
 };
-use gpui_kit::assets::IconName;
+use gpui_kit::*;
 
 impl ChatShell {
     pub(super) fn render_input_area(
@@ -78,15 +78,10 @@ impl ChatShell {
                                                 this.bg(ds::ROW_HOVER())
                                                     .text_color(ds::TEXT_STRONG())
                                             })
-                                            .on_click(cx.listener(
-                                                |this, _, window, cx| {
-                                                    this.send_files_for_selected(window, cx);
-                                                },
-                                            ))
-                                            .child(
-                                                Icon::new(IconName::Paperclip)
-                                                    .size(px(17.)),
-                                            ),
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.send_files_for_selected(window, cx);
+                                            }))
+                                            .child(Icon::new(IconName::Paperclip).size(px(17.))),
                                     )
                                     .child(
                                         div()
@@ -103,15 +98,10 @@ impl ChatShell {
                                                 this.bg(ds::ROW_HOVER())
                                                     .text_color(ds::TEXT_STRONG())
                                             })
-                                            .on_click(cx.listener(
-                                                |this, _, window, cx| {
-                                                    this.send_folder_for_selected(window, cx);
-                                                },
-                                            ))
-                                            .child(
-                                                Icon::new(IconName::FolderOpen)
-                                                    .size(px(17.)),
-                                            ),
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.send_folder_for_selected(window, cx);
+                                            }))
+                                            .child(Icon::new(IconName::FolderOpen).size(px(17.))),
                                     ),
                             )
                             .child(
@@ -132,11 +122,9 @@ impl ChatShell {
                                             .icon(IconName::SendHorizontal)
                                             .label(t!("chat.send").to_string())
                                             .disabled(!has_text)
-                                            .on_click(cx.listener(
-                                                move |this, _, window, cx| {
-                                                    this.send_current_message(window, cx);
-                                                },
-                                            )),
+                                            .on_click(cx.listener(move |this, _, window, cx| {
+                                                this.send_current_message(window, cx);
+                                            })),
                                     ),
                             ),
                     ),

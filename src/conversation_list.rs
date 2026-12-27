@@ -1,13 +1,9 @@
 use super::ChatShell;
 use crate::chat_shell::design as ds;
+use gpui_kit::assets::IconName;
+use gpui_kit::component::{Icon, Sizable, StyledExt, input::Input, scroll::ScrollableElement};
 use gpui_kit::prelude::FluentBuilder;
 use gpui_kit::*;
-use gpui_kit::component::{
-    Icon, Sizable, StyledExt,
-    input::Input,
-    scroll::ScrollableElement,
-};
-use gpui_kit::assets::IconName;
 
 impl ChatShell {
     pub(super) fn render_conversation_list(
@@ -201,36 +197,33 @@ impl ChatShell {
             )
             .child(
                 // Teams 风深色填充搜索框：surface 底 + 8px 圆角 + 弱描边。
-                div()
-                    .px_3()
-                    .pb(px(8.))
-                    .child(
-                        div()
-                            .h(px(32.))
-                            .flex()
-                            .items_center()
-                            .rounded(px(8.))
-                            .bg(ds::SURFACE())
-                            .border_1()
-                            .border_color(if self.search_focused {
-                                ds::FOCUS_BORDER()
-                            } else {
-                                ds::HAIRLINE()
-                            })
-                            .px_3()
-                            .child(
-                                Input::new(&self.search_input)
-                                    .appearance(false)
-                                    .bordered(false)
-                                    .small()
-                                    .w_full()
-                                    .prefix(
-                                        Icon::new(IconName::Search)
-                                            .size(px(15.))
-                                            .text_color(ds::TEXT_FAINT()),
-                                    ),
-                            ),
-                    ),
+                div().px_3().pb(px(8.)).child(
+                    div()
+                        .h(px(32.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(8.))
+                        .bg(ds::SURFACE())
+                        .border_1()
+                        .border_color(if self.search_focused {
+                            ds::FOCUS_BORDER()
+                        } else {
+                            ds::HAIRLINE()
+                        })
+                        .px_3()
+                        .child(
+                            Input::new(&self.search_input)
+                                .appearance(false)
+                                .bordered(false)
+                                .small()
+                                .w_full()
+                                .prefix(
+                                    Icon::new(IconName::Search)
+                                        .size(px(15.))
+                                        .text_color(ds::TEXT_FAINT()),
+                                ),
+                        ),
+                ),
             )
             .when(show_initial_empty, |this| {
                 this.child(

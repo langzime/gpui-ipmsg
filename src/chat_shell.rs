@@ -2,15 +2,15 @@ use crate::app_state::{self, AppState};
 use crate::config::{self, CloseBehavior, ThemeMode};
 use crate::logic;
 use crate::tray;
-use gpui_kit::prelude::FluentBuilder;
-use gpui_kit::*;
+use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Icon, Sizable, StyledExt, TitleBar,
     button::{Button, ButtonVariants},
     input::{InputEvent, InputState, TextareaState},
     resizable::{h_resizable, resizable_panel},
 };
-use gpui_kit::assets::IconName;
+use gpui_kit::prelude::FluentBuilder;
+use gpui_kit::*;
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -92,10 +92,10 @@ pub(crate) mod design {
 
     /// Rusty Teams 深色板（对齐 rusty-teams ui-kit 的 rusty 配色）。
     const DARK: Palette = Palette {
-        brand: hex(0xCE6A3B), // accent
-        brand_hover: hex(0xE08A5C), // accent_text
+        brand: hex(0xCE6A3B),        // accent
+        brand_hover: hex(0xE08A5C),  // accent_text
         brand_active: hex(0xA84F27), // accent_strong
-        brand_soft: hex(0x3A2A23), // mention_background
+        brand_soft: hex(0x3A2A23),   // mention_background
         brand_soft_strong: hex(0x4A352B),
         // 背景层级：background(0F0F10) < surface(161617) < raised(232325)
         app_bg: hex(0x0F0F10),
@@ -119,7 +119,7 @@ pub(crate) mod design {
         on_brand: hex(0x0F0F10), // 橙底上的深色文字/图标
         on_rail: hex(0xA1A1A6),
         on_rail_active: hex(0xE08A5C),
-        hairline: hex(0x262628), // border
+        hairline: hex(0x262628),        // border
         hairline_strong: hex(0x3F3F42), // border_strong
         focus_border: hexa(0xCE6A3B, 0.55),
         danger: hex(0xF0615A),
@@ -603,20 +603,13 @@ impl UiState {
         let mut list: Vec<Conversation> = convs.into_values().collect();
         // 最近有消息的会话置顶；无消息（last_ts=0）的在线联系人按名称排在后面。
         // 同时间戳（如同批导入的旧记录）再以名称定序，保证顺序稳定。
-        list.sort_by(|a, b| {
-            b.last_ts
-                .cmp(&a.last_ts)
-                .then_with(|| a.name.cmp(&b.name))
-        });
+        list.sort_by(|a, b| b.last_ts.cmp(&a.last_ts).then_with(|| a.name.cmp(&b.name)));
         self.conversations = list;
     }
 
     fn apply(&mut self, delta: app_state::StateDelta, cx: &mut Context<Self>) {
         match delta {
-            app_state::StateDelta::Sync {
-                messages,
-                has_more,
-            } => {
+            app_state::StateDelta::Sync { messages, has_more } => {
                 let mut grouped = HashMap::<String, Vec<app_state::ChatMessage>>::new();
                 for message in &messages {
                     grouped
@@ -672,13 +665,9 @@ impl UiState {
                 // 游标可能被重复派发（会话切换等竞态），避免重复插入。
                 let id = addr.to_string();
                 self.has_more.insert(addr, has_more);
-                let list = self
-                    .messages_by_conversation
-                    .entry(id.clone())
-                    .or_default();
+                let list = self.messages_by_conversation.entry(id.clone()).or_default();
                 let mut older = messages;
-                let existing: std::collections::HashSet<u64> =
-                    list.iter().map(|m| m.id).collect();
+                let existing: std::collections::HashSet<u64> = list.iter().map(|m| m.id).collect();
                 older.retain(|m| !existing.contains(&m.id));
                 let count = older.len();
                 older.append(list);
@@ -838,10 +827,7 @@ impl ChatShell {
             let Ok(addr) = selected_id.parse::<SocketAddr>() else {
                 return;
             };
-            let (has_more, oldest) = self
-                .ui_state
-                .read(cx)
-                .oldest_id_and_has_more(&selected_id);
+            let (has_more, oldest) = self.ui_state.read(cx).oldest_id_and_has_more(&selected_id);
             let Some(before_id) = oldest else {
                 return;
             };
@@ -940,27 +926,26 @@ impl ChatShell {
         // 托盘或放行退出；返回 false 会取消本次关闭。
         let close_entity = cx.entity();
         window.on_window_should_close(&*cx, move |_window, app| {
-            close_entity
-                .update(app, |shell, shell_cx| {
-                    if shell.quitting || tray::quitting() {
-                        return true;
+            close_entity.update(app, |shell, shell_cx| {
+                if shell.quitting || tray::quitting() {
+                    return true;
+                }
+                match config::load_config().close_behavior {
+                    CloseBehavior::Exit => {
+                        shell.quitting = true;
+                        true
                     }
-                    match config::load_config().close_behavior {
-                        CloseBehavior::Exit => {
-                            shell.quitting = true;
-                            true
-                        }
-                        CloseBehavior::Tray => {
-                            tray::hide_main_window();
-                            false
-                        }
-                        CloseBehavior::Ask => {
-                            shell.close_dialog_open = true;
-                            shell_cx.notify();
-                            false
-                        }
+                    CloseBehavior::Tray => {
+                        tray::hide_main_window();
+                        false
                     }
-                })
+                    CloseBehavior::Ask => {
+                        shell.close_dialog_open = true;
+                        shell_cx.notify();
+                        false
+                    }
+                }
+            })
         });
 
         let search_sub = cx.subscribe_in(
@@ -1013,66 +998,57 @@ impl ChatShell {
         this._subscriptions.push(compose_sub);
 
         // UiState → ChatShell：数据变化通知 + 选中会话的自动滚动策略。
-        let ui_sub = cx.subscribe_in(
-            &this.ui_state,
-            window,
-            |this, _, event, window, cx| {
-                log::info!("chat_shell: UiEvent {:?}", event);
-                match event {
-                    UiEvent::MessageAdded { conv_id } => {
-                        if this.selected_id.as_ref() == Some(conv_id) && this.stick_to_bottom {
-                            this.pending_scroll_to_bottom_frames = 2;
-                        }
-                        // 桌面通知：仅对方发来的消息，且主窗口隐藏/非前台时弹出，
-                        // 避免用户正在看会话时重复打扰。
-                        let incoming = this
+        let ui_sub = cx.subscribe_in(&this.ui_state, window, |this, _, event, window, cx| {
+            log::info!("chat_shell: UiEvent {:?}", event);
+            match event {
+                UiEvent::MessageAdded { conv_id } => {
+                    if this.selected_id.as_ref() == Some(conv_id) && this.stick_to_bottom {
+                        this.pending_scroll_to_bottom_frames = 2;
+                    }
+                    // 桌面通知：仅对方发来的消息，且主窗口隐藏/非前台时弹出，
+                    // 避免用户正在看会话时重复打扰。
+                    let incoming = this.ui_state.read(cx).messages_for(conv_id).last().cloned();
+                    if let Some(message) = incoming
+                        && !message.is_me
+                        && !tray::is_main_window_active()
+                    {
+                        let sender = this
                             .ui_state
                             .read(cx)
-                            .messages_for(conv_id)
-                            .last()
-                            .cloned();
-                        if let Some(message) = incoming
-                            && !message.is_me
-                            && !tray::is_main_window_active()
-                        {
-                            let sender = this
-                                .ui_state
-                                .read(cx)
-                                .conversation(conv_id)
-                                .map(|conv| conv.name.clone())
-                                .unwrap_or_else(|| message.from.to_string());
-                            tray::notify(&sender, &display_text(&message));
-                        }
+                            .conversation(conv_id)
+                            .map(|conv| conv.name.clone())
+                            .unwrap_or_else(|| message.from.to_string());
+                        tray::notify(&sender, &display_text(&message));
                     }
-                    UiEvent::SettingsChanged => {
-                        this.update_localized_placeholders(window, cx);
-                        // 托盘右键菜单与 tooltip 跟随新语言重建。
-                        tray::refresh_menu_language();
-                    }
-                    UiEvent::MessagesLoaded { conv_id, count } => {
-                        // 恢复视口：新行插到列表头部，原锚点行（派发时顶部可见）
-                        // 位移到 anchor+count，FirstVisible 策略最小滚动保持可见。
-                        if this.selected_id.as_ref() == Some(conv_id) {
-                            if this.stick_to_bottom {
-                                // 处于底部（内容不足一屏自动加载等）：保持钉底，
-                                // 否则加载完历史后视口会停在最旧消息处。
-                                this.message_scroll_handle.scroll_to_bottom();
-                            } else if let Some(anchor) = this.load_more_anchor {
-                                this.message_scroll_handle.scroll_to_item(anchor + count);
-                            }
-                        }
-                        // 节流与锚点复位；若结果对应已切换的会话，select_conversation
-                        // 已重置过这两个标记，这里再清一次无副作用。
-                        this.load_more_anchor = None;
-                        this.loading_more = false;
-                    }
-                    UiEvent::Changed => {}
                 }
-                // 任何 UiState 变化后都校准一次托盘角标（内部仅在总数变化时重建图标）。
-                this.sync_tray_badge(cx);
-                cx.notify();
-            },
-        );
+                UiEvent::SettingsChanged => {
+                    this.update_localized_placeholders(window, cx);
+                    // 托盘右键菜单与 tooltip 跟随新语言重建。
+                    tray::refresh_menu_language();
+                }
+                UiEvent::MessagesLoaded { conv_id, count } => {
+                    // 恢复视口：新行插到列表头部，原锚点行（派发时顶部可见）
+                    // 位移到 anchor+count，FirstVisible 策略最小滚动保持可见。
+                    if this.selected_id.as_ref() == Some(conv_id) {
+                        if this.stick_to_bottom {
+                            // 处于底部（内容不足一屏自动加载等）：保持钉底，
+                            // 否则加载完历史后视口会停在最旧消息处。
+                            this.message_scroll_handle.scroll_to_bottom();
+                        } else if let Some(anchor) = this.load_more_anchor {
+                            this.message_scroll_handle.scroll_to_item(anchor + count);
+                        }
+                    }
+                    // 节流与锚点复位；若结果对应已切换的会话，select_conversation
+                    // 已重置过这两个标记，这里再清一次无副作用。
+                    this.load_more_anchor = None;
+                    this.loading_more = false;
+                }
+                UiEvent::Changed => {}
+            }
+            // 任何 UiState 变化后都校准一次托盘角标（内部仅在总数变化时重建图标）。
+            this.sync_tray_badge(cx);
+            cx.notify();
+        });
         this._subscriptions.push(ui_sub);
 
         // 状态 actor → UiState 桥接：actor 推 StateDelta，本任务在主线程
@@ -1338,7 +1314,13 @@ impl ChatShell {
                     .join(&transfer.name)
                     .to_string_lossy()
                     .to_string();
-                logic::download_folder(peer, transfer.packet_no, transfer.file_id, save_path, &app_state);
+                logic::download_folder(
+                    peer,
+                    transfer.packet_no,
+                    transfer.file_id,
+                    save_path,
+                    &app_state,
+                );
             } else {
                 let Some(path) = rfd::AsyncFileDialog::new()
                     .set_file_name(&transfer.name)
@@ -1452,39 +1434,34 @@ impl Render for ChatShell {
                     .w_full()
                     .child(sidebar)
                     .child(
-                        div()
-                            .v_flex()
-                            .flex_1()
-                            .min_w_0()
-                            .h_full()
-                            .child(
-                                h_resizable("chat-content-resizable")
-                                    .child(
-                                        resizable_panel()
-                                            .size(px(320.))
-                                            .size_range(px(264.)..px(460.))
-                                            .flex_none()
-                                            .child(
-                                                div()
-                                                    .size_full()
-                                                    .bg(design::c(design::PANEL_BG()))
-                                                    .border_r_1()
-                                                    .border_color(design::c(design::HAIRLINE()))
-                                                    .overflow_hidden()
-                                                    .child(conversation_list),
-                                            ),
-                                    )
-                                    .child(
-                                        resizable_panel().child(
+                        div().v_flex().flex_1().min_w_0().h_full().child(
+                            h_resizable("chat-content-resizable")
+                                .child(
+                                    resizable_panel()
+                                        .size(px(320.))
+                                        .size_range(px(264.)..px(460.))
+                                        .flex_none()
+                                        .child(
                                             div()
                                                 .size_full()
-                                                .min_w_0()
-                                                .bg(design::c(design::CHAT_BG()))
+                                                .bg(design::c(design::PANEL_BG()))
+                                                .border_r_1()
+                                                .border_color(design::c(design::HAIRLINE()))
                                                 .overflow_hidden()
-                                                .child(chat_area),
+                                                .child(conversation_list),
                                         ),
+                                )
+                                .child(
+                                    resizable_panel().child(
+                                        div()
+                                            .size_full()
+                                            .min_w_0()
+                                            .bg(design::c(design::CHAT_BG()))
+                                            .overflow_hidden()
+                                            .child(chat_area),
                                     ),
-                            ),
+                                ),
+                        ),
                     ),
             );
 
