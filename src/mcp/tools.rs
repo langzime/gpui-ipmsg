@@ -79,7 +79,7 @@ struct PeerOnlyArgs {
 struct CancelTransferArgs {
     /// 对端标识：`ip:port`、裸 IP（补 2425）或在线昵称/主机名。
     peer: String,
-    /// 飞鸽报文包号（可从 list_transfers / get_messages 获得）。
+    /// IP Messenger 报文包号（可从 list_transfers / get_messages 获得）。
     packet_no: u32,
     /// 文件 ID。
     file_id: u32,

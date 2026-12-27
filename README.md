@@ -1,10 +1,28 @@
-# gpui-ipmsg
+# 咕蓝（gpui-ipmsg）
 
 [English README](./README.en.md)
 
-基于 Rust + [GPUI](https://github.com/zed-industries/zed) 实现的局域网飞鸽（IP Messenger）客户端，支持文字聊天、文件/文件夹传输，并内置一个默认关闭、可接入 AI 客户端（MCP）的本地服务。
+**咕蓝**（代码仓库与 Cargo 包名为 `gpui-ipmsg`）是基于 Rust + [GPUI](https://github.com/zed-industries/zed) 实现的局域网聊天与文件传输客户端，兼容 IP Messenger（国内常称“飞鸽传书”）协议，支持文字聊天、文件/文件夹传输，并内置一个默认关闭、可接入 AI 客户端（MCP）的本地服务。
 
 > 当前主要在 Windows 上开发与实测；GPUI 本身跨平台，macOS / Linux 可按同样方式编译，但未做充分验证。
+
+## 界面预览
+
+<p align="center">
+  <a href="./docs/images/chat-overview.png">
+    <img src="./docs/images/chat-overview.png" alt="咕蓝聊天主界面：会话列表、日期分组、文件卡片与送达状态（深色 English UI）" width="880">
+  </a>
+  <br>
+  <sub>聊天主界面：会话列表 · 日期分组 · 文件卡片 · 送达状态（深色主题 / English UI）</sub>
+</p>
+
+<p align="center">
+  <a href="./docs/images/mcp-connect.png">
+    <img src="./docs/images/mcp-connect.png" alt="设置中的 MCP 接入卡片，选择客户端身份后可一键复制 mcpServers JSON" width="580">
+  </a>
+  <br>
+  <sub>MCP 接入卡片：选择客户端身份，一键复制可直接粘贴到 AI 客户端的 mcpServers JSON</sub>
+</p>
 
 ## 功能特性
 
@@ -16,7 +34,7 @@
 - 系统托盘驻留与原生通知（关闭按钮可选择询问 / 最小化到托盘 / 退出）
 - 浅色 / 深色 / 跟随系统三种主题
 - 中文（简体）与英文界面（`zh-CN` / `en`，首次启动跟随系统语言）
-- 飞鸽协议编码可配置：`UTF-8` / `GB18030`，兼容老式飞鸽客户端
+- IP Messenger 协议报文编码可配置：`UTF-8` / `GB18030`，兼容老式 IP Messenger / 飞鸽客户端
 - **可选的 MCP 服务**：在环回端口暴露 14 个工具，支持 AI 客户端查询会话/消息/传输并代发消息与文件，带多客户端 token、角色、目录白名单、限流与审计
 
 ## 技术栈
@@ -51,7 +69,7 @@ cd gpui-ipmsg
 cargo run
 ```
 
-启动后会自动完成局域网上线广播；同一局域网内运行飞鸽传书或本程序的用户会出现在会话列表中。
+启动后会自动完成局域网上线广播；同一局域网内运行 IP Messenger、飞鸽传书、飞秋或其他兼容客户端（含本程序）的用户会出现在会话列表中。
 
 ### 4. 打包（可选）
 
@@ -87,17 +105,17 @@ cargo build --release
 
 ```toml
 [user]
-username = "alice"          # 飞鸽昵称
-group = "开发组"             # 飞鸽分组
+username = "alice"          # 协议昵称（对端显示的名字）
+group = "开发组"             # 协议分组
 
-language = "GB18030"        # 飞鸽协议编码：UTF-8 | GB18030
+language = "GB18030"        # IP Messenger 协议编码：UTF-8 | GB18030
 ui_language = "zh-CN"       # 界面语言：zh-CN | en（缺省跟随系统）
 close_behavior = "ask"      # 关闭按钮行为：ask（每次询问）| tray（最小化到托盘）| exit（直接退出）
 theme = "system"            # 主题：light | dark | system
 
 [mcp]
 enabled = false             # MCP 总开关，默认关闭，需在设置界面显式启用
-port = 24260                # 环回监听端口（飞鸽协议本身使用 UDP/TCP 2425）
+port = 24260                # 环回监听端口（IP Messenger 协议本身使用 UDP/TCP 2425）
 allowed_peers = ["*"]       # 允许 MCP 写操作触达的对端："*" 或 IP / IP:端口 / 昵称
 allowed_roots = ["C:\\Users\\alice\\Downloads"]  # 文件工具可访问的目录根（规范化前缀匹配）
 rate_read_per_min = 60      # 每个客户端每分钟只读工具调用上限
@@ -117,13 +135,13 @@ created_at = 1735689600     # Unix 秒
 
 说明：
 
-- `language` 是**飞鸽协议报文编码**（与老版本飞鸽互通时一般保持 `GB18030`）；`ui_language` 是**界面显示语言**，两者互不影响。
+- `language` 是 **IP Messenger 协议报文编码**（与老式客户端互通时一般保持 `GB18030`）；`ui_language` 是**界面显示语言**，两者互不影响。
 - `allowed_roots` 缺省预填当前用户的系统“下载”目录；文件发送、文件夹发送、接收保存目录都必须位于某个根目录之内（先 canonicalize 再做前缀匹配，`../` 无法逃逸）。
 - `mcp` 配置段及客户端 token 不能通过 MCP 工具 `ipmsg_update_settings` 修改：客户端、白名单等可在设置界面管理，服务配置变更会在运行时动态重配；若直接编辑 `config.toml`，则需重启应用后生效。
 
 ## MCP 服务（接入 AI 客户端 / Agent）
 
-MCP（Model Context Protocol）服务让支持 MCP 的 AI 客户端（如 TRAE、Claude Desktop、MCP Inspector 等）可以读取飞鸽状态、搜索历史消息，并在你的授权下代发消息、发送/接收文件。
+MCP（Model Context Protocol）服务让支持 MCP 的 AI 客户端（如 TRAE、Claude Desktop、MCP Inspector 等）可以读取咕蓝的在线状态、搜索历史消息，并在你的授权下代发消息、发送/接收文件。
 
 ### 1. 在应用中启用并创建客户端
 
@@ -232,7 +250,7 @@ src/
 
 ## 协议与网络说明
 
-- 飞鸽协议端口：`2425`（UDP 负责上线广播、消息与控制信令；TCP 负责文件/文件夹数据传输）。
+- IP Messenger 协议端口：`2425`（UDP 负责上线广播、消息与控制信令；TCP 负责文件/文件夹数据传输）。
 - MCP 服务端口：`24260`（仅 `127.0.0.1` 环回，可在配置中修改）。
 - 消息与文件仅在局域网内点对点传输；MCP 端口不对外暴露。
 
@@ -247,6 +265,14 @@ src/
 ## 相关文档
 
 - [docs/architecture.md](./docs/architecture.md)：软件架构与 IPMSG 协议实现的详细分析。
+- [IP Messenger 通信协议规格（官方，日文）](https://ipmsg.org/protocol.txt)：本项目兼容的协议草案（Draft 14）。
+
+## 名称与商标声明
+
+- **咕蓝** 是本项目的中文产品名称；`gpui-ipmsg` 是代码仓库与 Cargo 包名，MCP 服务名与 `ipmsg_*` 工具名属于兼容性技术标识；英文界面的显示名沿用 “IP Messenger”。
+- 本项目是 IP Messenger 通信协议的**独立第三方实现**，未使用 IP Messenger 官方客户端或其他兼容客户端的源代码。
+- 文中出现的 “IP Messenger”、“飞鸽传书”、“飞秋” 等名称，均为其各自权利人的名称、产品名或商标，仅用于说明协议兼容性与互通目的；本项目与上述权利人（包括但不限于 ipmsg.org、SHIROUZU Hiroaki、FastCopy Lab, LLC）不存在任何隶属、授权、赞助或背书关系。
+- 经典 IP Messenger 协议的消息与文件在局域网内默认**明文传输**，请勿在不可信网络中传输敏感信息。
 
 ## 说明
 

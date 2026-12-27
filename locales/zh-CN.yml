@@ -1,5 +1,5 @@
 app:
-  brand: "飞鸽传书"
+  brand: "咕蓝"
   me: "我"
   conversation: "会话"
 composer:
@@ -119,11 +119,11 @@ settings:
   mcp_save_failed: "MCP 配置保存失败: %{error}"
   mcp_port_invalid: "端口必须是 1–65535 的整数"
 tray:
-  tooltip: "飞鸽传书"
+  tooltip: "咕蓝"
   show: "显示主界面"
   quit: "退出"
 close_dialog:
-  title: "关闭飞鸽传书？"
+  title: "关闭咕蓝？"
   description: "最小化后程序将驻留系统托盘，继续在后台接收消息并弹出通知。"
   hide: "最小化到托盘"
   exit: "直接退出"
