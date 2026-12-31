@@ -79,6 +79,49 @@ mod imp {
         });
     }
 
+    /// 把 EXE 资源中 id=1 的品牌图标设置到主窗口（任务栏 / Alt+Tab / 标题栏）。
+    /// GPUI 注册窗口类时可能沿用系统默认图标，因此在 HWND 创建后显式 WM_SETICON；
+    /// 图标本体由 app.rc + resources/icon.ico 嵌入 EXE 资源段。
+    pub(crate) fn apply_window_icon(hwnd_isize: isize) {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, GetWindowLongPtrW, LoadImageW, SendMessageW, GWL_HINSTANCE,
+            ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, SM_CXICON, SM_CXSMICON,
+            SM_CYICON, SM_CYSMICON, WM_SETICON,
+        };
+
+        let hwnd = hwnd_isize as windows_sys::Win32::Foundation::HWND;
+        unsafe {
+            let hinstance = GetWindowLongPtrW(hwnd, GWL_HINSTANCE)
+                as windows_sys::Win32::Foundation::HINSTANCE;
+            // 对应 app.rc：`1 ICON "resources\\icon.ico"`。
+            let icon_name = 1usize as *const u16;
+
+            let small = LoadImageW(
+                hinstance,
+                icon_name,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXSMICON),
+                GetSystemMetrics(SM_CYSMICON),
+                LR_DEFAULTCOLOR,
+            );
+            let big = LoadImageW(
+                hinstance,
+                icon_name,
+                IMAGE_ICON,
+                GetSystemMetrics(SM_CXICON),
+                GetSystemMetrics(SM_CYICON),
+                LR_DEFAULTCOLOR,
+            );
+
+            if !small.is_null() {
+                let _ = SendMessageW(hwnd, WM_SETICON, ICON_SMALL as usize, small as isize);
+            }
+            if !big.is_null() {
+                let _ = SendMessageW(hwnd, WM_SETICON, ICON_BIG as usize, big as isize);
+            }
+        }
+    }
+
     pub(crate) fn quitting() -> bool {
         QUITTING.load(Ordering::SeqCst)
     }
@@ -370,6 +413,7 @@ mod imp {
 #[cfg(not(target_os = "windows"))]
 mod imp {
     pub(crate) fn init(_hwnd: isize) {}
+    pub(crate) fn apply_window_icon(_hwnd: isize) {}
     pub(crate) fn quitting() -> bool {
         false
     }
@@ -384,6 +428,6 @@ mod imp {
 }
 
 pub(crate) use imp::{
-    hide_main_window, init, is_main_window_active, notify, quitting, refresh_menu_language,
-    request_quit, set_unread,
+    apply_window_icon, hide_main_window, init, is_main_window_active, notify, quitting,
+    refresh_menu_language, request_quit, set_unread,
 };

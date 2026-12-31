@@ -391,6 +391,14 @@ pub(crate) fn apply_theme_mode(mode: ThemeMode, window: Option<&Window>, cx: &mu
     apply_theme(cx);
 }
 
+/// 让平台原生窗口标题（任务栏按钮、Alt+Tab、任务管理器、辅助功能）跟随当前
+/// 界面语言。仅在标题实际变化时调用 `set_window_title`，避免每次渲染重复设置。
+pub(crate) fn sync_native_title(window: &mut Window, title: &str) {
+    if window.window_title() != title {
+        window.set_window_title(title);
+    }
+}
+
 /// 主窗口一体化标题栏（rusty-teams 规格：48px、近黑底、无分割线）：
 /// 左侧为品牌标识/名称/版本胶囊；调用方可继续 `.child()` 追加右侧元素
 /// （本人头像），gpui-component 内置 Windows 窗口控制按钮始终在最右。
@@ -917,7 +925,10 @@ impl ChatShell {
             if let Ok(handle) = window.window_handle()
                 && let RawWindowHandle::Win32(win32_handle) = handle.as_raw()
             {
-                tray::init(win32_handle.hwnd.get() as isize);
+                let hwnd = win32_handle.hwnd.get() as isize;
+                // 先设置任务栏/Alt+Tab 窗口图标（EXE 资源 id=1），再初始化托盘。
+                tray::apply_window_icon(hwnd);
+                tray::init(hwnd);
             }
         }
 
@@ -1387,6 +1398,8 @@ impl Drop for ChatShell {
 
 impl Render for ChatShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 语言可能经设置界面或 MCP 工具变更：渲染时把原生标题对齐当前 locale。
+        sync_native_title(window, &t!("app.brand").to_string());
         self.stick_to_bottom = self.is_message_scroll_near_bottom();
         // 列表首次填充后默认选中第一个会话（选择是 UI 本地态）；
         // 首次选中且该会话已有消息时滚到底部，保证启动首屏看到最新消息。

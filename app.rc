@@ -1,0 +1,5 @@
+// Windows application resources for gpui-ipmsg (GPL-3.0-or-later).
+// Resource id 1 is the brand icon consumed by Explorer (EXE icon),
+// the taskbar and Alt+Tab; src/tray.rs also loads id 1 via LoadImageW
+// and assigns it to the main window with WM_SETICON at runtime.
+1 ICON "resources\\icon.ico"

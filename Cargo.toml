@@ -51,3 +51,7 @@ features = [
     "Win32_System_Time",
     "Win32_Storage_FileSystem",
 ]
+
+# 编译 app.rc（嵌入品牌 .ico 到 EXE 资源段），仅 Windows 主机构建需要。
+[target.'cfg(target_os = "windows")'.build-dependencies]
+embed-resource = "3"

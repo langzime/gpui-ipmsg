@@ -37,10 +37,17 @@ fn main() {
 
         // 使用 gpui-component TitleBar 配套选项：Windows 下去掉原生标题栏，
         // 由应用内全宽 Chrome 标题栏绘制品牌区与最小化/最大化/关闭按钮。
-        let options = WindowOptions {
-            window_bounds: Some(WindowBounds::centered(None, size(px(1000.), px(660.)), cx)),
-            ..TitleBar::window_options()
-        };
+        let mut options = TitleBar::window_options();
+        options.window_bounds = Some(WindowBounds::centered(
+            None,
+            size(px(1000.), px(660.)),
+            cx,
+        ));
+        // 原生标题供任务栏按钮 / Alt+Tab / 任务管理器显示，跟随启动语言；
+        // 运行期切换语言由 ChatShell::render 中的 sync_native_title 实时同步。
+        if let Some(titlebar) = options.titlebar.as_mut() {
+            titlebar.title = Some(t!("app.brand").to_string().into());
+        }
 
         // gpui 0.3 起 open_window 为异步接口，返回 Task；主窗口无需持有句柄，detach 即可。
         cx.open_window(options, |window, cx| {

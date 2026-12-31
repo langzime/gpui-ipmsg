@@ -479,6 +479,11 @@ fn mcp_connect_json(port: u16, token: &str) -> String {
 
 impl Render for SettingsWindowView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // 原生标题（任务栏 / Alt+Tab）跟随当前界面语言。
+        crate::chat_shell::sync_native_title(
+            window,
+            &format!("{} - {}", t!("settings.title"), t!("app.brand")),
+        );
         // 滚动后重绘时按滚动位置静默校正左侧高亮（滚轮由下方 on_scroll
         // 触发 notify；拖拽滚动条时 gpui-base 会主动 notify 本视图）。
         self.active_section = self.spy_section();
@@ -1864,11 +1869,16 @@ pub(crate) fn open_settings_window(window: &mut Window, cx: &mut App) {
         settings_h
     };
     let settings_size = size(settings_w, settings_h);
-    let options = WindowOptions {
+    let mut options = WindowOptions {
         window_bounds: Some(WindowBounds::centered(None, settings_size, cx)),
         // 与 gpui-component TitleBar 配套：无边框自绘标题栏 + 自有拖拽。
         ..TitleBar::window_options()
     };
+    // 与窗口内自绘标题栏一致的原生标题，供任务栏 / Alt+Tab 显示。
+    if let Some(titlebar) = options.titlebar.as_mut() {
+        titlebar.title =
+            Some(format!("{} - {}", t!("settings.title"), t!("app.brand")).into());
+    }
 
     let open_task = cx.open_window(options, |window, cx| {
         let view = cx.new(|cx| SettingsWindowView::new(window, cx));
