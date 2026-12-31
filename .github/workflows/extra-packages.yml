@@ -3,8 +3,9 @@ name: Extra Packages (DMG / DEB / AppImage)
 # cargo-dist 只产出各平台 tar/zip 与 Windows MSI；本工作流补充桌面平台的原生包：
 # - macOS：组装 .app（含 icns 图标）→ ad-hoc 签名 → 带 Applications 拖拽链接的 DMG（arm64 + x86_64）
 # - Linux：dpkg-deb 生成 deb（自动 shlib 依赖）+ appimagetool 生成 AppImage
-# 两个工作流并行触发同一 tag；本流程在上传前轮询等待 cargo-dist 创建好 GitHub Release，
-# 然后以 --clobber 把额外资产追加到同一 Release。
+# 两个工作流并行触发同一 tag；cargo-dist 先建 draft Release、构建完四平台后才正式发布。
+# 本流程在上传前轮询等待该 Release 变为已发布（draft=false），再以 --clobber 追加资产，
+# 避免与 release.yml 并发操作同一 Release。失败后可用 workflow_dispatch 传 tag 重跑补发。
 on:
   push:
     tags: ['v*']
@@ -98,18 +99,24 @@ jobs:
           hdiutil create -volname "咕蓝 ${VER}" -srcfolder "$DMGROOT" -ov -format UDZO "$DMG_OUT"
           echo "ASSET=$DMG_OUT" >> "$GITHUB_ENV"
 
-      - name: Wait for GitHub Release
+      - name: Wait for GitHub Release published
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          for i in $(seq 1 80); do
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              echo "Release $TAG is available"; exit 0
+          # cargo-dist 的 plan 阶段会先建 draft Release，全部 target 构建完才在 host
+          # job 发布。这里必须等到 draft=false（主流程不再改动 Release）后再追加资产，
+          # 避免与 release.yml 的 gh release create/upload 并发操作同一 Release。
+          for i in $(seq 1 100); do
+            STATE="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq "[.[] | select(.tag_name==\"${TAG}\")][0].draft // \"missing\"" 2>/dev/null || echo api-error)"
+            echo "release $TAG draft-state=$STATE ($i/100)"
+            if [ "$STATE" = "false" ]; then
+              echo "Release $TAG is published"; exit 0
             fi
-            echo "waiting for release $TAG ($i/80)"; sleep 30
+            sleep 30
           done
-          echo "::error::release $TAG not found within 40m"; exit 1
+          echo "::error::published release $TAG not found within 50m"; exit 1
 
       - name: Upload DMG to Release
         env:
@@ -227,17 +234,21 @@ jobs:
           ./appimagetool --appimage-extract-and-run "$APPDIR" "$APPIMAGE_OUT"
           echo "APPIMAGE_ASSET=$APPIMAGE_OUT" >> "$GITHUB_ENV"
 
-      - name: Wait for GitHub Release
+      - name: Wait for GitHub Release published
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          for i in $(seq 1 80); do
-            if gh release view "$TAG" >/dev/null 2>&1; then
-              echo "Release $TAG is available"; exit 0
+          # 同 macOS job：等待 cargo-dist 把 draft Release 正式发布后再追加资产。
+          for i in $(seq 1 100); do
+            STATE="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
+              --jq "[.[] | select(.tag_name==\"${TAG}\")][0].draft // \"missing\"" 2>/dev/null || echo api-error)"
+            echo "release $TAG draft-state=$STATE ($i/100)"
+            if [ "$STATE" = "false" ]; then
+              echo "Release $TAG is published"; exit 0
             fi
-            echo "waiting for release $TAG ($i/80)"; sleep 30
+            sleep 30
           done
-          echo "::error::release $TAG not found within 40m"; exit 1
+          echo "::error::published release $TAG not found within 50m"; exit 1
 
       - name: Upload deb and AppImage to Release
         env:
