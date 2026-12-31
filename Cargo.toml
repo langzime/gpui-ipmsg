@@ -36,12 +36,8 @@ rfd = "0.15"
 toml = "0.8"
 rust-i18n = "4.0.0"
 sys-locale = "0.3"
-# 系统托盘（Win32 Shell_NotifyIcon 封装）与原生 Toast 通知。
-tray-icon = "=0.25.1"
-muda = "=0.20.0"
-tauri-winrt-notification = "=0.8.1"
-# 与 gpui 0.3 使用的 raw-window-handle 主版本保持一致，用于取出主窗口 HWND。
-raw-window-handle = "0.6"
+# 注意：托盘/原生通知相关 crate（tray-icon/muda/tauri-winrt-notification）目前仅在
+# Windows 实现中使用，已下沉到 cfg(windows) 依赖段；macOS/Linux 为无托盘 stub。
 axum = "0.8"
 # 与 rmcp/axum 统一的 http 1.x 类型，用于从 RequestContext 取出 HTTP Parts 身份。
 http = "1"
@@ -53,6 +49,16 @@ rmcp = { version = "=3.17.0", default-features = false, features = ["macros", "s
 [dev-dependencies]
 # MCP HTTP 集成测试用 oneshot 直接驱动 axum Router，无需真实 TCP 客户端。
 tower = { version = "0.5", features = ["util"] }
+
+# 仅 Windows 托盘实现使用的原生依赖：
+# - tray-icon/muda：系统托盘图标与右键菜单（Win32 后端）
+# - tauri-winrt-notification：Windows Toast
+# - raw-window-handle：与 gpui 0.3 对齐的 raw-window-handle，用于取出主窗口 HWND
+[target.'cfg(target_os = "windows")'.dependencies]
+tray-icon = "=0.25.1"
+muda = "=0.20.0"
+tauri-winrt-notification = "=0.8.1"
+raw-window-handle = "0.6"
 
 [target.'cfg(target_os = "windows")'.dependencies.windows-sys]
 version = "0.61"

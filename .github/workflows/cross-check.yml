@@ -1,0 +1,56 @@
+name: Cross Platform Check
+
+# 临时工作流：在 feat/cross-platform 分支上验证 macOS/Linux 编译与打包前置条件。
+# 三平台全部调绿后本文件删除，正式发布由 release.yml（cargo-dist）+ extra-packages.yml 负责。
+on:
+  push:
+    branches: [feat/cross-platform]
+  workflow_dispatch:
+
+jobs:
+  check:
+    name: cargo check (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            target: x86_64-unknown-linux-gnu
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: macos-13
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+
+      # GPUI 的 Linux 后端以纯 Rust 的 wayland-rs/x11rb 为主，但部分依赖
+      # （xkbcommon/wayland/fontconfig/pkg-config 探测链）仍需要开发头文件。
+      - name: Install Linux system dependencies
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libvulkan-dev
+
+      - name: cargo check
+        run: cargo check --locked --target ${{ matrix.target }}

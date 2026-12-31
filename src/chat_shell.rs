@@ -947,8 +947,17 @@ impl ChatShell {
                         true
                     }
                     CloseBehavior::Tray => {
-                        tray::hide_main_window();
-                        false
+                        // 托盘驻留目前仅 Windows 有真实实现；macOS/Linux 的托盘模块是空 stub，
+                        // 若继续取消关闭，hide 是空操作，用户会得到一个关不掉也藏不起来的窗口。
+                        #[cfg(target_os = "windows")]
+                        {
+                            tray::hide_main_window();
+                            false
+                        }
+                        #[cfg(not(target_os = "windows"))]
+                        {
+                            true
+                        }
                     }
                     CloseBehavior::Ask => {
                         shell.close_dialog_open = true;
@@ -1219,28 +1228,37 @@ impl ChatShell {
                                         }
                                         this.close_dialog_open = false;
                                         this.quitting = true;
-                                        // 投递 WM_CLOSE 走关闭守卫（quitting 放行），
-                                        // 不直接 process::exit，以保留下线广播。
+                                        // Windows 投递 WM_CLOSE 走关闭守卫与 ChatShell::drop，
+                                        // 不直接 process::exit，以保留下线广播；
+                                        // 其他平台 request_quit 是空 stub，直接走 graceful
+                                        // shutdown（内部先广播 BR_EXIT 再 process::exit）。
+                                        #[cfg(target_os = "windows")]
                                         tray::request_quit();
+                                        #[cfg(not(target_os = "windows"))]
+                                        logic::shutdown();
                                         cx.notify();
                                     })),
                             )
-                            .child(
-                                Button::new("close-dialog-hide")
-                                    .small()
-                                    .primary()
-                                    .label(t!("close_dialog.hide").to_string())
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        if this.close_remember {
-                                            let mut config = config::load_config();
-                                            config.close_behavior = CloseBehavior::Tray;
-                                            let _ = config::save_config(&config);
-                                        }
-                                        this.close_dialog_open = false;
-                                        tray::hide_main_window();
-                                        cx.notify();
-                                    })),
-                            ),
+                            // 「最小化到托盘」仅 Windows 有真实托盘；macOS/Linux 不显示该按钮，
+                            // 用户通过「直接退出」关闭（关闭守卫也会把遗留的 Tray 配置按退出放行）。
+                            .when(cfg!(target_os = "windows"), |row| {
+                                row.child(
+                                    Button::new("close-dialog-hide")
+                                        .small()
+                                        .primary()
+                                        .label(t!("close_dialog.hide").to_string())
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            if this.close_remember {
+                                                let mut config = config::load_config();
+                                                config.close_behavior = CloseBehavior::Tray;
+                                                let _ = config::save_config(&config);
+                                            }
+                                            this.close_dialog_open = false;
+                                            tray::hide_main_window();
+                                            cx.notify();
+                                        })),
+                                )
+                            }),
                     ),
             )
     }
