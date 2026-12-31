@@ -3,6 +3,18 @@ name = "gpui-ipmsg"
 version = "0.5.0"
 edition = "2024"
 license = "GPL-3.0-or-later"
+authors = ["tadpole <towangyanqing@gmail.com>"]
+description = "咕蓝（IP Messenger）：基于 GPUI 的局域网飞鸽传书兼容客户端，内置 MCP 服务"
+repository = "https://github.com/langzime/gpui-ipmsg"
+
+[package.metadata.wix]
+upgrade-guid = "F6502D25-056D-4B96-9A87-0D8A49FE0301"
+path-guid = "3F0C2DD4-09F3-470C-961B-70E496380BF0"
+license = false
+eula = false
+# 安装包语言：简体中文（light 用 936 代码页，WixUI 向导显示中文），
+# 与 wix/main.wxs 中 Product/@Language=2052、Codepage=936 对应。
+culture = "zh-CN"
 
 [dependencies]
 anyhow = "1.0"
@@ -55,3 +67,8 @@ features = [
 # 编译 app.rc（嵌入品牌 .ico 到 EXE 资源段），仅 Windows 主机构建需要。
 [target.'cfg(target_os = "windows")'.build-dependencies]
 embed-resource = "3"
+
+# The profile that 'dist' will build with
+[profile.dist]
+inherits = "release"
+lto = "thin"

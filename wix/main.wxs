@@ -1,0 +1,167 @@
+<?xml version='1.0' encoding='UTF-8'?>
+<!--
+  咕蓝（gpui-ipmsg）Windows MSI 安装模板（WiX Toolset v3）。
+
+  本文件已在 dist-workspace.toml 中通过 allow-dirty = ["msi"] 标记为手工维护，
+  cargo-dist 不会重新生成或校验它；升级 cargo-dist / cargo-wix 大版本时需自行对照。
+
+  保留的 cargo-wix 构建期变量：
+    $(var.Version)             Cargo.toml 版本号
+    $(var.CargoTargetBinDir)   release 产物目录（含 gpui-ipmsg.exe）
+  升级身份：
+    Product/@UpgradeCode 与 Cargo.toml [package.metadata.wix] upgrade-guid 一致且永久固定，
+    配合 MajorUpgrade 实现双击新版 MSI 自动卸载旧版并原地升级。
+-->
+<Wix xmlns='http://schemas.microsoft.com/wix/2006/wi'>
+
+    <?if $(sys.BUILDARCH) = x64 or $(sys.BUILDARCH) = arm64 ?>
+        <?define PlatformProgramFilesFolder = "ProgramFiles64Folder" ?>
+    <?else ?>
+        <?define PlatformProgramFilesFolder = "ProgramFilesFolder" ?>
+    <?endif ?>
+
+    <Product
+        Id='*'
+        Name='咕蓝'
+        UpgradeCode='F6502D25-056D-4B96-9A87-0D8A49FE0301'
+        Manufacturer='tadpole'
+        Language='2052'
+        Codepage='936'
+        Version='$(var.Version)'>
+
+        <Package Id='*'
+            Keywords='Installer'
+            Description='咕蓝（IP Messenger）：基于 GPUI 的局域网飞鸽传书兼容客户端，内置 MCP 服务'
+            Manufacturer='tadpole'
+            InstallerVersion='450'
+            Languages='2052'
+            Compressed='yes'
+            InstallScope='perMachine'
+            SummaryCodepage='936'
+            />
+
+        <!-- 同 UpgradeCode 的更高版本直接原地升级；降级安装被阻止。 -->
+        <MajorUpgrade
+            Schedule='afterInstallInitialize'
+            DowngradeErrorMessage='已安装更新版本的 [ProductName]，安装程序将退出。'/>
+
+        <Media Id='1' Cabinet='media1.cab' EmbedCab='yes' DiskPrompt='CD-ROM #1'/>
+        <Property Id='DiskPrompt' Value='咕蓝 安装'/>
+
+        <Directory Id='TARGETDIR' Name='SourceDir'>
+            <Directory Id='$(var.PlatformProgramFilesFolder)' Name='PFiles'>
+                <!-- 安装目录保持 ASCII 名，避免任何工具链对中文路径的兼容问题；
+                     面向用户的名称通过快捷方式与 ARP 展示为「咕蓝」。 -->
+                <Directory Id='APPLICATIONFOLDER' Name='gpui-ipmsg'>
+
+                    <!-- 主程序直接放在安装根目录（GUI 应用无需 bin 子目录，也不污染 PATH）。 -->
+                    <Component Id='MainExe' Guid='*'>
+                        <File
+                            Id='exe0'
+                            Name='gpui-ipmsg.exe'
+                            DiskId='1'
+                            Source='$(var.CargoTargetBinDir)\gpui-ipmsg.exe'
+                            KeyPath='yes'/>
+                        <!-- 显式写经典「程序和功能」读取的 DisplayIcon（指向带嵌入图标的 exe）。
+                             新版 Windows 的 MSI ProductInfo 只在 MSI API 层登记 ProductIcon，
+                             不再落该注册表值；显式写入可同时兼容旧控制面板与第三方卸载工具。 -->
+                        <RegistryValue
+                            Root='HKLM'
+                            Key='SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\[ProductCode]'
+                            Name='DisplayIcon'
+                            Type='string'
+                            Value='[#exe0]'/>
+                    </Component>
+
+                    <!-- GPL-3.0 许可证随安装目录分发（开源协议要求）。
+                         路径经 cargo-wix 注入的 CargoTargetDir（target 绝对目录）回退到项目根，
+                         不能直接写 ..\LICENSE：light 的工作目录是 target\wix。 -->
+                    <Component Id='LicenseFile' Guid='*'>
+                        <File
+                            Id='LicenseTxt'
+                            Name='LICENSE.txt'
+                            DiskId='1'
+                            Source='$(var.CargoTargetDir)\..\LICENSE'
+                            KeyPath='yes'/>
+                    </Component>
+                </Directory>
+            </Directory>
+
+            <!-- 公共开始菜单：咕蓝\咕蓝.lnk（perMachine 安装对所有用户生效）。 -->
+            <Directory Id='ProgramMenuFolder'>
+                <Directory Id='AppMenuFolder' Name='咕蓝'>
+                    <Component Id='StartMenuShortcut' Guid='*'>
+                        <Shortcut
+                            Id='StartMenuShortcut'
+                            Name='咕蓝'
+                            Target='[#exe0]'
+                            WorkingDirectory='APPLICATIONFOLDER'
+                            Icon='ProductICO.ico'
+                            IconIndex='0'
+                            Description='咕蓝 IP Messenger 局域网通讯'/>
+                        <RemoveFolder Id='RemoveAppMenuFolder' Directory='AppMenuFolder' On='uninstall'/>
+                        <!-- 快捷方式组件需要一个 KeyPath。按 WiX/ICE38/ICE43 规范，开始菜单/桌面
+                             属于 Shell 文件夹，非公布快捷方式组件的 KeyPath 必须使用 HKCU 注册表值
+                             （perMachine 安装亦同，这是 WiX 官方快捷方式范例的标准写法）。 -->
+                        <RegistryValue
+                            Root='HKCU'
+                            Key='Software\gpui-ipmsg\install'
+                            Name='StartMenuShortcut'
+                            Type='integer'
+                            Value='1'
+                            KeyPath='yes'/>
+                    </Component>
+                </Directory>
+            </Directory>
+
+            <!-- 公共桌面快捷方式。 -->
+            <Directory Id='DesktopFolder'>
+                <Component Id='DesktopShortcut' Guid='*'>
+                    <Shortcut
+                        Id='DesktopShortcut'
+                        Name='咕蓝'
+                        Target='[#exe0]'
+                        WorkingDirectory='APPLICATIONFOLDER'
+                        Icon='ProductICO.ico'
+                        IconIndex='0'
+                        Description='咕蓝 IP Messenger 局域网通讯'/>
+                    <RegistryValue
+                        Root='HKCU'
+                        Key='Software\gpui-ipmsg\install'
+                        Name='DesktopShortcut'
+                        Type='integer'
+                        Value='1'
+                        KeyPath='yes'/>
+                </Component>
+            </Directory>
+        </Directory>
+
+        <Feature
+            Id='Application'
+            Title='咕蓝'
+            Description='主程序、开始菜单与桌面快捷方式、许可证。'
+            Level='1'
+            ConfigurableDirectory='APPLICATIONFOLDER'
+            AllowAdvertise='no'
+            Display='expand'
+            Absent='disallow'>
+            <ComponentRef Id='MainExe'/>
+            <ComponentRef Id='LicenseFile'/>
+            <ComponentRef Id='StartMenuShortcut'/>
+            <ComponentRef Id='DesktopShortcut'/>
+        </Feature>
+
+        <!-- 「应用和功能」中显示安装位置、品牌图标与帮助链接。 -->
+        <SetProperty Id='ARPINSTALLLOCATION' Value='[APPLICATIONFOLDER]' After='CostFinalize'/>
+        <Icon Id='ProductICO.ico' SourceFile='$(var.CargoTargetDir)\..\resources\icon.ico'/>
+        <Property Id='ARPPRODUCTICON' Value='ProductICO.ico'/>
+        <Property Id='ARPHELPLINK' Value='https://github.com/langzime/gpui-ipmsg'/>
+
+        <!-- 允许用户选择安装目录的标准向导（不含 PATH/功能树）。 -->
+        <Property Id='WIXUI_INSTALLDIR' Value='APPLICATIONFOLDER'/>
+        <UI>
+            <UIRef Id='WixUI_InstallDir'/>
+        </UI>
+
+    </Product>
+</Wix>
