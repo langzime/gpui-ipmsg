@@ -28,7 +28,7 @@ jobs:
           - runner: macos-15
             target: aarch64-apple-darwin
             arch: arm64
-          - runner: macos-13
+          - runner: macos-15-intel
             target: x86_64-apple-darwin
             arch: x86_64
     runs-on: ${{ matrix.runner }}
@@ -119,7 +119,9 @@ jobs:
 
   linux-packages:
     name: Linux deb + AppImage (x86_64)
-    runs-on: ubuntu-24.04
+    # 与 release.yml 的 cargo-dist linux 目标同为 22.04：在旧 glibc 上构建，
+    # deb 的 shlibs 依赖约束更宽松，可覆盖 Ubuntu 22.04/24.04 与 Debian 12。
+    runs-on: ubuntu-22.04
     env:
       TAG: ${{ github.event.inputs.tag || github.ref_name }}
     steps:
