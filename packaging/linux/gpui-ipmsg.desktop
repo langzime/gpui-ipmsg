@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=咕蓝
+GenericName=IP Messenger
+GenericName[en]=IP Messenger
+Comment=局域网飞鸽传书兼容客户端（GPUI）
+Comment[en]=LAN IP Messenger compatible client powered by GPUI
+Exec=gpui-ipmsg
+Icon=gpui-ipmsg
+Terminal=false
+Categories=Network;InstantMessaging;
+Keywords=IPMsg;飞鸽;飞秋;局域网;聊天;
+StartupNotify=true
+StartupWMClass=gpui-ipmsg

@@ -1,0 +1,243 @@
+name: Extra Packages (DMG / DEB / AppImage)
+
+# cargo-dist 只产出各平台 tar/zip 与 Windows MSI；本工作流补充桌面平台的原生包：
+# - macOS：组装 .app（含 icns 图标）→ ad-hoc 签名 → 带 Applications 拖拽链接的 DMG（arm64 + x86_64）
+# - Linux：dpkg-deb 生成 deb（自动 shlib 依赖）+ appimagetool 生成 AppImage
+# 两个工作流并行触发同一 tag；本流程在上传前轮询等待 cargo-dist 创建好 GitHub Release，
+# 然后以 --clobber 把额外资产追加到同一 Release。
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: '要补发资产的已发布标签（如 v0.5.1）'
+        required: true
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  mac-dmg:
+    name: macOS DMG (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-15
+            target: aarch64-apple-darwin
+            arch: arm64
+          - runner: macos-13
+            target: x86_64-apple-darwin
+            arch: x86_64
+    runs-on: ${{ matrix.runner }}
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+      TARGET: ${{ matrix.target }}
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}-extra
+
+      - name: Build release binary
+        run: cargo build --release --locked --target "$TARGET"
+
+      - name: Assemble .app and build DMG
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+          ROOT="build-mac"
+          APPNAME="咕蓝"
+          APP="$ROOT/$APPNAME.app"
+          CONTENTS="$APP/Contents"
+          mkdir -p "$CONTENTS/MacOS" "$CONTENTS/Resources"
+
+          cp "target/$TARGET/release/gpui-ipmsg" "$CONTENTS/MacOS/gpui-ipmsg"
+          sed "s/__VERSION__/${VER}/g" packaging/macos/Info.plist > "$CONTENTS/Info.plist"
+          chmod +x "$CONTENTS/MacOS/gpui-ipmsg"
+
+          # 由 512px PNG 生成全套 iconset 并转 icns
+          ICONSET="$ROOT/icon.iconset"
+          mkdir -p "$ICONSET"
+          SRC="resources/icon-512.png"
+          gen() { sips -z "$1" "$1" "$SRC" --out "$ICONSET/$2" >/dev/null; }
+          gen 16   icon_16x16.png
+          gen 32   icon_16x16@2x.png
+          gen 32   icon_32x32.png
+          gen 64   icon_32x32@2x.png
+          gen 128  icon_128x128.png
+          gen 256  icon_128x128@2x.png
+          gen 256  icon_256x256.png
+          gen 512  icon_256x256@2x.png
+          gen 512  icon_512x512.png
+          gen 1024 icon_512x512@2x.png
+          iconutil -c icns "$ICONSET" -o "$CONTENTS/Resources/icon.icns"
+
+          # Apple Silicon 要求镜像内二进制至少 ad-hoc 签名，否则用户下载后无法启动
+          codesign --force --deep --sign - "$APP"
+
+          # DMG 根目录：.app + /Applications 拖拽符号链接
+          DMGROOT="$ROOT/dmg-root"
+          mkdir -p "$DMGROOT"
+          cp -R "$APP" "$DMGROOT/"
+          ln -s /Applications "$DMGROOT/Applications"
+          DMG_OUT="$ROOT/gpui-ipmsg-${VER}-${ARCH}-macos.dmg"
+          hdiutil create -volname "咕蓝 ${VER}" -srcfolder "$DMGROOT" -ov -format UDZO "$DMG_OUT"
+          echo "ASSET=$DMG_OUT" >> "$GITHUB_ENV"
+
+      - name: Wait for GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: |
+          for i in $(seq 1 80); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "Release $TAG is available"; exit 0
+            fi
+            echo "waiting for release $TAG ($i/80)"; sleep 30
+          done
+          echo "::error::release $TAG not found within 40m"; exit 1
+
+      - name: Upload DMG to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
+        run: gh release upload "$TAG" "$ASSET" --clobber
+
+  linux-packages:
+    name: Linux deb + AppImage (x86_64)
+    runs-on: ubuntu-24.04
+    env:
+      TAG: ${{ github.event.inputs.tag || github.ref_name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.inputs.tag || github.ref }}
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache cargo build
+        uses: Swatinem/rust-cache@v2
+        with:
+          key: x86_64-unknown-linux-gnu-extra
+
+      - name: Install build/system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libxkbcommon-dev \
+            libwayland-dev \
+            libfontconfig1-dev \
+            libfreetype6-dev \
+            libxcb1-dev \
+            libxcb-render0-dev \
+            libxcb-shape0-dev \
+            libxcb-xfixes0-dev \
+            libvulkan-dev \
+            dpkg-dev \
+            file
+
+      - name: Build release binary
+        run: cargo build --release --locked
+
+      - name: Build .deb
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+          BIN="target/release/gpui-ipmsg"
+          DEB_DIR="deb-root/gpui-ipmsg_${VER}_amd64"
+          mkdir -p "$DEB_DIR/DEBIAN" \
+                   "$DEB_DIR/usr/bin" \
+                   "$DEB_DIR/usr/share/applications" \
+                   "$DEB_DIR/usr/share/icons/hicolor/512x512/apps" \
+                   "$DEB_DIR/usr/share/doc/gpui-ipmsg"
+
+          install -m 0755 "$BIN" "$DEB_DIR/usr/bin/gpui-ipmsg"
+          install -m 0644 packaging/linux/gpui-ipmsg.desktop "$DEB_DIR/usr/share/applications/gpui-ipmsg.desktop"
+          install -m 0644 resources/icon-512.png "$DEB_DIR/usr/share/icons/hicolor/512x512/apps/gpui-ipmsg.png"
+          install -m 0644 LICENSE "$DEB_DIR/usr/share/doc/gpui-ipmsg/copyright"
+
+          # 自动探测二进制实际链接的共享库作为 Depends；探测失败时给最小兜底
+          DEPS="$(dpkg-shlibdeps -O "$BIN" 2>/dev/null | sed 's/^shlibs:Depends=//' || true)"
+          if [ -z "$DEPS" ]; then DEPS="libc6, libgcc-s1"; fi
+          INSTALLED_KB="$(du -sk "$DEB_DIR/usr" | cut -f1)"
+
+          cat > "$DEB_DIR/DEBIAN/control" <<EOF
+          Package: gpui-ipmsg
+          Version: ${VER}
+          Section: net
+          Priority: optional
+          Architecture: amd64
+          Installed-Size: ${INSTALLED_KB}
+          Maintainer: tadpole <towangyanqing@gmail.com>
+          Depends: ${DEPS}
+          Description: 咕蓝 (IP Messenger) - LAN messaging client
+           基于 GPUI 的局域网飞鸽传书兼容客户端，内置 MCP 服务。
+          EOF
+
+          DEB_OUT="gpui-ipmsg_${VER}_amd64.deb"
+          dpkg-deb --build --root-owner-group "$DEB_DIR" "$DEB_OUT"
+          echo "DEB_ASSET=$DEB_OUT" >> "$GITHUB_ENV"
+
+      - name: Build AppImage
+        shell: bash
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+          BIN="target/release/gpui-ipmsg"
+          APPDIR="AppDir"
+          mkdir -p "$APPDIR/usr/bin" \
+                   "$APPDIR/usr/share/applications" \
+                   "$APPDIR/usr/share/icons/hicolor/512x512/apps"
+
+          install -m 0755 "$BIN" "$APPDIR/usr/bin/gpui-ipmsg"
+          install -m 0644 packaging/linux/gpui-ipmsg.desktop "$APPDIR/gpui-ipmsg.desktop"
+          install -m 0644 packaging/linux/gpui-ipmsg.desktop "$APPDIR/usr/share/applications/gpui-ipmsg.desktop"
+          install -m 0644 resources/icon-512.png "$APPDIR/gpui-ipmsg.png"
+          install -m 0644 resources/icon-512.png "$APPDIR/usr/share/icons/hicolor/512x512/apps/gpui-ipmsg.png"
+
+          cat > "$APPDIR/AppRun" <<'EOF'
+          #!/bin/sh
+          HERE="$(dirname "$(readlink -f "$0")")"
+          exec "$HERE/usr/bin/gpui-ipmsg" "$@"
+          EOF
+          chmod +x "$APPDIR/AppRun"
+
+          wget -q https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage -O appimagetool
+          chmod +x appimagetool
+          APPIMAGE_OUT="gpui-ipmsg-${VER}-x86_64.AppImage"
+          ./appimagetool --appimage-extract-and-run "$APPDIR" "$APPIMAGE_OUT"
+          echo "APPIMAGE_ASSET=$APPIMAGE_OUT" >> "$GITHUB_ENV"
+
+      - name: Wait for GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          for i in $(seq 1 80); do
+            if gh release view "$TAG" >/dev/null 2>&1; then
+              echo "Release $TAG is available"; exit 0
+            fi
+            echo "waiting for release $TAG ($i/80)"; sleep 30
+          done
+          echo "::error::release $TAG not found within 40m"; exit 1
+
+      - name: Upload deb and AppImage to Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: gh release upload "$TAG" "$DEB_ASSET" "$APPIMAGE_ASSET" --clobber

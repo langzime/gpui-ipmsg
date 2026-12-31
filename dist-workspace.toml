@@ -10,11 +10,31 @@ ci = "github"
 # The installers to generate for each app
 installers = ["msi"]
 # Target platforms to build apps for (Rust target-triple syntax)
-# 本项目仅发布 Windows x64：GPUI 桌面端 + Windows 专属托盘/Toast 依赖。
-targets = ["x86_64-pc-windows-msvc"]
+# Windows x64（MSI+ZIP）、Linux x64（tar.xz；deb/AppImage 由 extra-packages.yml 补充）、
+# macOS Intel + Apple Silicon（tar.xz；DMG/.app 由 extra-packages.yml 补充）。
+targets = [
+  "x86_64-pc-windows-msvc",
+  "x86_64-unknown-linux-gnu",
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+]
 # Where to host releases
 hosting = "github"
 # wix/main.wxs 已按 GUI 应用深度定制（中文产品名、开始菜单/桌面快捷方式、
 # ARP 图标、LICENSE 旁车、移除 PATH），托管模板的默认结构不再适用；
 # 告知 dist 不要重新生成/校验该文件（升级 dist 时需自行对照模板变更）。
 allow-dirty = ["msi"]
+
+# Linux 构建期系统依赖（GPUI Linux 后端的 xkbcommon/wayland/fontconfig/pkg-config 探测链）。
+# 生成的 release.yml 会在 ubuntu runner 构建前自动 apt-get install 这些包。
+[dist.dependencies.apt]
+pkg-config = '*'
+libxkbcommon-dev = '*'
+libwayland-dev = '*'
+libfontconfig1-dev = '*'
+libfreetype6-dev = '*'
+libxcb1-dev = '*'
+libxcb-render0-dev = '*'
+libxcb-shape0-dev = '*'
+libxcb-xfixes0-dev = '*'
+libvulkan-dev = '*'
