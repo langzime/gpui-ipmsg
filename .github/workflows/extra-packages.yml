@@ -3,10 +3,15 @@ name: Extra Packages (DMG / DEB / AppImage)
 # cargo-dist 只产出各平台 tar/zip 与 Windows MSI；本工作流补充桌面平台的原生包：
 # - macOS：组装 .app（含 icns 图标）→ ad-hoc 签名 → 带 Applications 拖拽链接的 DMG（arm64 + x86_64）
 # - Linux：dpkg-deb 生成 deb（自动 shlib 依赖）+ appimagetool 生成 AppImage
-# 两个工作流并行触发同一 tag；cargo-dist 0.34 的 plan job 在构建前就用
-# `dist host --steps=create` 建好 Release，末尾 host job 再上传其自有产物。
-# 本流程在上传前只轮询等待 Release 对象出现（按 .id 判定），随后以 --clobber
-# 追加自有资产（文件名与 cargo-dist 产物不冲突），上传步骤带重试。
+# 两个工作流并行触发同一 tag；cargo-dist 0.34 的 Release 由 release.yml 末尾
+# host job 的 `gh release create` 在全部平台构建完成后才创建（v0.5.2 实测约
+# tag 推送后 19 分钟），并非 plan 阶段提前建好。本流程在上传前轮询等待
+# Release 对象真正出现：必须 gh 退出码为 0 且 --jq .id 输出为纯数字。
+# 坑：404 时 gh 会把错误 JSON 打到 stdout，用 `|| echo missing` 拼接后做
+# 非空/不等于 missing 判定会在第一次轮询就误判“Release 已存在”（v0.5.2
+# 三个 job 全部因此在 Upload 步骤报 release not found）。
+# 确认 Release 存在后以 --clobber 追加自有资产（文件名与 cargo-dist 产物
+# 不冲突，并发上传安全），上传步骤带重试。
 # 失败后可用 workflow_dispatch 传 tag 重跑补发（工作流定义取所选分支，源码 checkout 该 tag）。
 on:
   push:
@@ -101,38 +106,30 @@ jobs:
           hdiutil create -volname "咕蓝 ${VER}" -srcfolder "$DMGROOT" -ov -format UDZO "$DMG_OUT"
           echo "ASSET=$DMG_OUT" >> "$GITHUB_ENV"
 
-      - name: Wait for GitHub Release created
+      - name: Wait for release and upload DMG
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          # cargo-dist 0.34 的 plan job 执行 `dist host --steps=create`，在所有
-          # 构建开始前就创建好 Release（实测为已发布状态），末尾 host job 只上传
-          # cargo-dist 自己的产物。这里只需等 Release 对象出现（按 .id 判定）。
-          # 不要用 `.draft // "missing"`：jq 的 // 会把布尔 false 当空值，
-          # draft=false 时反而得到 "missing"——v0.5.1 两个 mac job 因此空等
-          # 50 分钟后超时（DMG 实际已构建成功）。
-          # 本流程资产名（*.dmg/*.deb/*.AppImage）与 cargo-dist 产物不重名，
-          # 并发上传安全；上传步骤另有重试兜底。
-          for i in $(seq 1 60); do
-            RID="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
-              --jq '.id' 2>/dev/null || echo missing)"
-            echo "release $TAG id=$RID ($i/60)"
-            if [ "$RID" != "missing" ] && [ "$RID" != "null" ] && [ -n "$RID" ]; then
-              echo "Release $TAG exists"; exit 0
+          set -uo pipefail
+          # 真正轮询到 Release 存在。判定必须以 gh 退出码 + 纯数字 id 为准：
+          # 404 时错误 JSON 会出现在 stdout，旧写法会拼成 '...missing' 并误判。
+          RID=""
+          for i in $(seq 1 120); do
+            if RESP="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
+                 --jq '.id' 2>/dev/null)" && [[ "$RESP" =~ ^[0-9]+$ ]]; then
+              RID="$RESP"; break
             fi
+            echo "release $TAG not ready ($i/120), sleep 20s"
             sleep 20
           done
-          echo "::error::release $TAG not found within 20m"; exit 1
-
-      - name: Upload DMG to Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
+          if [ -z "$RID" ]; then
+            echo "::error::release $TAG not found within 40m"; exit 1
+          fi
+          echo "Release $TAG exists (id=$RID), uploading $ASSET"
           for i in 1 2 3 4 5; do
             gh release upload "$TAG" "$ASSET" --clobber && exit 0
-            echo "upload attempt $i failed, retrying in 10s"; sleep 10
+            echo "upload attempt $i failed, retrying in 15s"; sleep 15
           done
           exit 1
 
@@ -261,30 +258,30 @@ jobs:
           ./appimagetool --appimage-extract-and-run "$APPDIR" "$APPIMAGE_OUT"
           echo "APPIMAGE_ASSET=$APPIMAGE_OUT" >> "$GITHUB_ENV"
 
-      - name: Wait for GitHub Release created
+      - name: Wait for release and upload packages
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          # 同 macOS job：只等 cargo-dist plan 阶段创建的 Release 对象出现。
-          for i in $(seq 1 60); do
-            RID="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
-              --jq '.id' 2>/dev/null || echo missing)"
-            echo "release $TAG id=$RID ($i/60)"
-            if [ "$RID" != "missing" ] && [ "$RID" != "null" ] && [ -n "$RID" ]; then
-              echo "Release $TAG exists"; exit 0
+          set -uo pipefail
+          # 同 macOS job：以 gh 退出码 + 纯数字 id 判定 Release 真正存在，
+          # 不能对 gh api 使用 `|| echo missing` 后做非空判定（404 错误 JSON
+          # 会泄漏到 stdout，v0.5.2 曾导致首次轮询即误判、上传全部失败）。
+          RID=""
+          for i in $(seq 1 120); do
+            if RESP="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
+                 --jq '.id' 2>/dev/null)" && [[ "$RESP" =~ ^[0-9]+$ ]]; then
+              RID="$RESP"; break
             fi
+            echo "release $TAG not ready ($i/120), sleep 20s"
             sleep 20
           done
-          echo "::error::release $TAG not found within 20m"; exit 1
-
-      - name: Upload deb and AppImage to Release
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        shell: bash
-        run: |
+          if [ -z "$RID" ]; then
+            echo "::error::release $TAG not found within 40m"; exit 1
+          fi
+          echo "Release $TAG exists (id=$RID), uploading $DEB_ASSET $APPIMAGE_ASSET"
           for i in 1 2 3 4 5; do
             gh release upload "$TAG" "$DEB_ASSET" "$APPIMAGE_ASSET" --clobber && exit 0
-            echo "upload attempt $i failed, retrying in 10s"; sleep 10
+            echo "upload attempt $i failed, retrying in 15s"; sleep 15
           done
           exit 1
