@@ -3,9 +3,11 @@ name: Extra Packages (DMG / DEB / AppImage)
 # cargo-dist 只产出各平台 tar/zip 与 Windows MSI；本工作流补充桌面平台的原生包：
 # - macOS：组装 .app（含 icns 图标）→ ad-hoc 签名 → 带 Applications 拖拽链接的 DMG（arm64 + x86_64）
 # - Linux：dpkg-deb 生成 deb（自动 shlib 依赖）+ appimagetool 生成 AppImage
-# 两个工作流并行触发同一 tag；cargo-dist 先建 draft Release、构建完四平台后才正式发布。
-# 本流程在上传前轮询等待该 Release 变为已发布（draft=false），再以 --clobber 追加资产，
-# 避免与 release.yml 并发操作同一 Release。失败后可用 workflow_dispatch 传 tag 重跑补发。
+# 两个工作流并行触发同一 tag；cargo-dist 0.34 的 plan job 在构建前就用
+# `dist host --steps=create` 建好 Release，末尾 host job 再上传其自有产物。
+# 本流程在上传前只轮询等待 Release 对象出现（按 .id 判定），随后以 --clobber
+# 追加自有资产（文件名与 cargo-dist 产物不冲突），上传步骤带重试。
+# 失败后可用 workflow_dispatch 传 tag 重跑补发（工作流定义取所选分支，源码 checkout 该 tag）。
 on:
   push:
     tags: ['v*']
@@ -99,30 +101,40 @@ jobs:
           hdiutil create -volname "咕蓝 ${VER}" -srcfolder "$DMGROOT" -ov -format UDZO "$DMG_OUT"
           echo "ASSET=$DMG_OUT" >> "$GITHUB_ENV"
 
-      - name: Wait for GitHub Release published
+      - name: Wait for GitHub Release created
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
         run: |
-          # cargo-dist 的 plan 阶段会先建 draft Release，全部 target 构建完才在 host
-          # job 发布。这里必须等到 draft=false（主流程不再改动 Release）后再追加资产，
-          # 避免与 release.yml 的 gh release create/upload 并发操作同一 Release。
-          for i in $(seq 1 100); do
-            STATE="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-              --jq "[.[] | select(.tag_name==\"${TAG}\")][0].draft // \"missing\"" 2>/dev/null || echo api-error)"
-            echo "release $TAG draft-state=$STATE ($i/100)"
-            if [ "$STATE" = "false" ]; then
-              echo "Release $TAG is published"; exit 0
+          # cargo-dist 0.34 的 plan job 执行 `dist host --steps=create`，在所有
+          # 构建开始前就创建好 Release（实测为已发布状态），末尾 host job 只上传
+          # cargo-dist 自己的产物。这里只需等 Release 对象出现（按 .id 判定）。
+          # 不要用 `.draft // "missing"`：jq 的 // 会把布尔 false 当空值，
+          # draft=false 时反而得到 "missing"——v0.5.1 两个 mac job 因此空等
+          # 50 分钟后超时（DMG 实际已构建成功）。
+          # 本流程资产名（*.dmg/*.deb/*.AppImage）与 cargo-dist 产物不重名，
+          # 并发上传安全；上传步骤另有重试兜底。
+          for i in $(seq 1 60); do
+            RID="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
+              --jq '.id' 2>/dev/null || echo missing)"
+            echo "release $TAG id=$RID ($i/60)"
+            if [ "$RID" != "missing" ] && [ "$RID" != "null" ] && [ -n "$RID" ]; then
+              echo "Release $TAG exists"; exit 0
             fi
-            sleep 30
+            sleep 20
           done
-          echo "::error::published release $TAG not found within 50m"; exit 1
+          echo "::error::release $TAG not found within 20m"; exit 1
 
       - name: Upload DMG to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
-        run: gh release upload "$TAG" "$ASSET" --clobber
+        run: |
+          for i in 1 2 3 4 5; do
+            gh release upload "$TAG" "$ASSET" --clobber && exit 0
+            echo "upload attempt $i failed, retrying in 10s"; sleep 10
+          done
+          exit 1
 
   linux-packages:
     name: Linux deb + AppImage (x86_64)
@@ -150,6 +162,7 @@ jobs:
           sudo apt-get install -y --no-install-recommends \
             pkg-config \
             libxkbcommon-dev \
+            libxkbcommon-x11-dev \
             libwayland-dev \
             libfontconfig1-dev \
             libfreetype6-dev \
@@ -182,9 +195,23 @@ jobs:
           install -m 0644 resources/icon-512.png "$DEB_DIR/usr/share/icons/hicolor/512x512/apps/gpui-ipmsg.png"
           install -m 0644 LICENSE "$DEB_DIR/usr/share/doc/gpui-ipmsg/copyright"
 
-          # 自动探测二进制实际链接的共享库作为 Depends；探测失败时给最小兜底
-          DEPS="$(dpkg-shlibdeps -O "$BIN" 2>/dev/null | sed 's/^shlibs:Depends=//' || true)"
-          if [ -z "$DEPS" ]; then DEPS="libc6, libgcc-s1"; fi
+          # 自动探测二进制实际链接的共享库作为 Depends。
+          # 坑：dpkg-shlibdeps 强制读取“当前目录/debian/control”，缺失时直接报错
+          # 且 stdout 无任何 Depends（v0.5.1 首版 deb 因此静默退化成只依赖 libc）。
+          # 在临时目录构造最小 debian/control，并用绝对路径分析二进制。
+          BIN_ABS="$PWD/$BIN"
+          SHLIB_DIR="$(mktemp -d)"
+          mkdir -p "$SHLIB_DIR/debian"
+          printf 'Source: gpui-ipmsg\n\nPackage: gpui-ipmsg\nArchitecture: amd64\n' \
+            > "$SHLIB_DIR/debian/control"
+          DEPS="$( ( cd "$SHLIB_DIR" && dpkg-shlibdeps -O "$BIN_ABS" ) 2>/dev/null \
+                   | sed 's/^shlibs:Depends=//' || true)"
+          rm -rf "$SHLIB_DIR"
+          if [ -z "$DEPS" ]; then
+            echo "::warning::dpkg-shlibdeps 无输出，使用显式兜底 Depends"
+            DEPS="libc6, libgcc-s1, libxcb1, libxkbcommon0, libxkbcommon-x11-0"
+          fi
+          echo "deb Depends: $DEPS"
           INSTALLED_KB="$(du -sk "$DEB_DIR/usr" | cut -f1)"
 
           cat > "$DEB_DIR/DEBIAN/control" <<EOF
@@ -234,23 +261,30 @@ jobs:
           ./appimagetool --appimage-extract-and-run "$APPDIR" "$APPIMAGE_OUT"
           echo "APPIMAGE_ASSET=$APPIMAGE_OUT" >> "$GITHUB_ENV"
 
-      - name: Wait for GitHub Release published
+      - name: Wait for GitHub Release created
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        shell: bash
         run: |
-          # 同 macOS job：等待 cargo-dist 把 draft Release 正式发布后再追加资产。
-          for i in $(seq 1 100); do
-            STATE="$(gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" \
-              --jq "[.[] | select(.tag_name==\"${TAG}\")][0].draft // \"missing\"" 2>/dev/null || echo api-error)"
-            echo "release $TAG draft-state=$STATE ($i/100)"
-            if [ "$STATE" = "false" ]; then
-              echo "Release $TAG is published"; exit 0
+          # 同 macOS job：只等 cargo-dist plan 阶段创建的 Release 对象出现。
+          for i in $(seq 1 60); do
+            RID="$(gh api "repos/${GITHUB_REPOSITORY}/releases/tags/${TAG}" \
+              --jq '.id' 2>/dev/null || echo missing)"
+            echo "release $TAG id=$RID ($i/60)"
+            if [ "$RID" != "missing" ] && [ "$RID" != "null" ] && [ -n "$RID" ]; then
+              echo "Release $TAG exists"; exit 0
             fi
-            sleep 30
+            sleep 20
           done
-          echo "::error::published release $TAG not found within 50m"; exit 1
+          echo "::error::release $TAG not found within 20m"; exit 1
 
       - name: Upload deb and AppImage to Release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: gh release upload "$TAG" "$DEB_ASSET" "$APPIMAGE_ASSET" --clobber
+        shell: bash
+        run: |
+          for i in 1 2 3 4 5; do
+            gh release upload "$TAG" "$DEB_ASSET" "$APPIMAGE_ASSET" --clobber && exit 0
+            echo "upload attempt $i failed, retrying in 10s"; sleep 10
+          done
+          exit 1

@@ -1,0 +1,7 @@
+# 跨平台打包/CI 相关文本在任何操作系统检出都强制 LF。
+# 背景：Windows 上 core.autocrlf=true 会把工作区转成 CRLF；appimagetool 会直接
+# 拒绝含 CR 行尾的 .desktop 文件，bash 执行含 CRLF 的脚本也可能报 `\r` 错误。
+.github/workflows/*.yml   text eol=lf
+packaging/**              text eol=lf
+*.desktop                 text eol=lf
+*.sh                      text eol=lf

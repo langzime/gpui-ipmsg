@@ -30,6 +30,10 @@ allow-dirty = ["msi"]
 [dist.dependencies.apt]
 pkg-config = '*'
 libxkbcommon-dev = '*'
+# gpui_platform_linux 默认启用 x11 feature，xkbcommon crate 的 x11/ffi 含
+# `#[link(name = "xkbcommon-x11")]`，链接期必需；仅有 libxkbcommon-dev 会在
+# 最终链接报 `cannot find -lxkbcommon-x11`（cargo check 不链接，无法暴露）。
+libxkbcommon-x11-dev = '*'
 libwayland-dev = '*'
 libfontconfig1-dev = '*'
 libfreetype6-dev = '*'
