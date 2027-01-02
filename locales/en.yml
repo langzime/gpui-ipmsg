@@ -5,6 +5,13 @@ app:
 composer:
   placeholder: "Type a message…"
   hint: "Enter to send · Shift + Enter for a new line"
+drop:
+  title: "Release to send"
+  target: "Send to current chat: %{name}"
+  hint: "Files and folders will be sent directly over the LAN"
+  files: "%{count} files"
+  folders: "%{count} folders"
+  no_conversation: "Select a conversation first"
 chat:
   empty_title: "Select a conversation to start"
   empty_hint: "Devices on your LAN appear automatically in the list"

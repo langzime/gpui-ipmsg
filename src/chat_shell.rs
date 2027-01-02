@@ -743,6 +743,11 @@ pub(crate) struct ChatShell {
     /// 搜索框 / 消息编辑器是否持有焦点（驱动外层卡片的焦点描边）。
     pub(crate) search_focused: bool,
     pub(crate) compose_focused: bool,
+    /// OS 文件拖拽是否正悬停在窗口上（驱动全屏拖放遮罩）。
+    pub(crate) file_drag_over: bool,
+    /// 本次拖拽顶层路径中普通文件 / 文件夹的数量，用于遮罩提示。
+    pub(crate) file_drag_files: usize,
+    pub(crate) file_drag_dirs: usize,
     pub(crate) app_state: Arc<AppState>,
     pending_scroll_to_bottom_frames: u8,
     stick_to_bottom: bool,
@@ -888,6 +893,9 @@ impl ChatShell {
             compose_text: String::new(),
             search_focused: false,
             compose_focused: false,
+            file_drag_over: false,
+            file_drag_files: 0,
+            file_drag_dirs: 0,
             app_state,
             pending_scroll_to_bottom_frames: 0,
             stick_to_bottom: true,
@@ -1322,6 +1330,78 @@ impl ChatShell {
         .detach();
     }
 
+    /// 操作系统文件拖拽在窗口内移动：GPUI 把 OS 拖放转成值为
+    /// [`ExternalPaths`] 的内部拖拽，capture 阶段的 drag_move 监听不做
+    /// hover 门控，因此挂在根元素上即可收到全窗口的移动事件。
+    pub(crate) fn handle_external_drag_move(
+        &mut self,
+        event: &DragMoveEvent<ExternalPaths>,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(paths) = event.dragged_item().downcast_ref::<ExternalPaths>() else {
+            return;
+        };
+        let (files, dirs) = classify_external_paths(paths);
+        // drag_move 触发频率很高，仅在进入或计数变化时刷新。
+        if !self.file_drag_over
+            || self.file_drag_files != files
+            || self.file_drag_dirs != dirs
+        {
+            self.file_drag_over = true;
+            self.file_drag_files = files;
+            self.file_drag_dirs = dirs;
+            cx.notify();
+        }
+    }
+
+    /// OS 拖拽离开窗口（在窗口外松开）：隐藏遮罩并复位计数。
+    pub(crate) fn handle_external_drag_exit(&mut self, cx: &mut Context<Self>) {
+        if self.file_drag_over {
+            self.file_drag_over = false;
+            self.file_drag_files = 0;
+            self.file_drag_dirs = 0;
+            cx.notify();
+        }
+    }
+
+    /// 在聊天窗口松开鼠标落下文件 / 文件夹：
+    /// 普通文件合并为一批 SENDMSG（与附件按钮同一路径），
+    /// 每个顶层目录分别走文件夹递归发送。
+    pub(crate) fn handle_external_paths_drop(
+        &mut self,
+        paths: &ExternalPaths,
+        cx: &mut Context<Self>,
+    ) {
+        self.file_drag_over = false;
+        self.file_drag_files = 0;
+        self.file_drag_dirs = 0;
+        cx.notify();
+
+        let Some(conv_id) = self.selected_id.clone() else {
+            return;
+        };
+        let Ok(to) = conv_id.parse::<SocketAddr>() else {
+            return;
+        };
+
+        let mut files: Vec<String> = Vec::new();
+        let mut dirs: Vec<String> = Vec::new();
+        for path in paths.paths() {
+            let path_str = path.to_string_lossy().to_string();
+            if path.is_dir() {
+                dirs.push(path_str);
+            } else if path.is_file() {
+                files.push(path_str);
+            }
+        }
+        if !files.is_empty() {
+            logic::send_files(to, files, &self.app_state);
+        }
+        for dir in dirs {
+            logic::send_folder(to, dir, &self.app_state);
+        }
+    }
+
     pub(crate) fn receive_attachment(
         &mut self,
         peer: SocketAddr,
@@ -1414,6 +1494,20 @@ impl Drop for ChatShell {
     }
 }
 
+/// 统计拖入路径中的普通文件与顶层文件夹数量（文件夹不展开计数内部条目）。
+fn classify_external_paths(paths: &ExternalPaths) -> (usize, usize) {
+    let mut files = 0usize;
+    let mut dirs = 0usize;
+    for path in paths.paths() {
+        if path.is_dir() {
+            dirs += 1;
+        } else {
+            files += 1;
+        }
+    }
+    (files, dirs)
+}
+
 impl Render for ChatShell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // 语言可能经设置界面或 MCP 工具变更：渲染时把原生标题对齐当前 locale。
@@ -1496,8 +1590,27 @@ impl Render for ChatShell {
                     ),
             );
 
-        // 最外层 relative 容器用于叠加关闭确认遮罩（absolute inset_0）。
-        let mut root = div().relative().size_full().child(main_root);
+        // 最外层 relative 容器用于叠加关闭确认遮罩与文件拖放遮罩
+        //（均为 absolute inset_0）。根元素同时承载 OS 文件拖放的三个
+        // 监听：drag_move 全局 capture 触发、drop 按根 hitbox 命中、
+        // file_drop_exit 处理拖出窗口取消。
+        let mut root = div()
+            .id("app-root")
+            .relative()
+            .size_full()
+            .on_drag_move::<ExternalPaths>(cx.listener(|this, event, _window, cx| {
+                this.handle_external_drag_move(event, cx);
+            }))
+            .on_drop::<ExternalPaths>(cx.listener(|this, paths, _window, cx| {
+                this.handle_external_paths_drop(paths, cx);
+            }))
+            .on_file_drop_exit(cx.listener(|this, _event, _window, cx| {
+                this.handle_external_drag_exit(cx);
+            }))
+            .child(main_root);
+        if self.file_drag_over {
+            root = root.child(self.render_file_drop_overlay(cx));
+        }
         if self.close_dialog_open {
             root = root.child(self.render_close_dialog(cx));
         }

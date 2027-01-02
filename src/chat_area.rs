@@ -4,6 +4,7 @@ use gpui_kit::assets::IconName;
 use gpui_kit::component::{
     Icon, Sizable, StyledExt,
     button::{Button, ButtonVariants},
+    label::Label,
     scroll::ScrollableElement,
 };
 use gpui_kit::prelude::FluentBuilder;
@@ -267,10 +268,17 @@ impl ChatShell {
                             .child(
                                 div()
                                     .min_w_0()
-                                    .text_size(px(13.5))
-                                    .line_height(px(19.))
-                                    .text_color(text_color)
-                                    .child(message.text.clone()),
+                                    .child(
+                                        // selectable：注册进窗口 TextSelection，
+                                        // 支持鼠标拖选 + Ctrl/Cmd+C（焦点在输入框
+                                        // 且其无选区时 Copy 会 propagate 到 Root）。
+                                        Label::new(message.text.clone())
+                                            .id(format!("msg-text-{}", message.id))
+                                            .selectable(true)
+                                            .text_size(px(13.5))
+                                            .line_height(px(19.))
+                                            .text_color(text_color),
+                                    ),
                             )
                             .child(
                                 div()
@@ -302,11 +310,12 @@ impl ChatShell {
                     );
                 } else {
                     bubble = bubble.child(
-                        div()
+                        Label::new(message.text.clone())
+                            .id(format!("msg-text-{}", message.id))
+                            .selectable(true)
                             .text_size(px(13.5))
                             .line_height(px(19.))
-                            .text_color(text_color)
-                            .child(message.text.clone()),
+                            .text_color(text_color),
                     );
                 }
             }
@@ -837,6 +846,131 @@ impl ChatShell {
             // 输入区
             .child(self.render_input_area(window, cx))
     }
+
+    /// 文件拖入窗口时的全屏遮罩：提示松开即发送到当前选中会话，并展示
+    /// 顶层文件 / 文件夹计数。遮罩自身不放任何交互控件，根元素的 drop
+    /// 监听按根 hitbox 命中，因此不会拦截放置事件。
+    pub(super) fn render_file_drop_overlay(
+        &self,
+        cx: &mut Context<ChatShell>,
+    ) -> impl IntoElement + use<> {
+        let target_name = self
+            .selected_id
+            .as_ref()
+            .and_then(|id| self.ui_state.read(cx).conversation(id))
+            .map(|conv| conv.name.clone());
+        let has_target = target_name.is_some();
+        let file_count = self.file_drag_files;
+        let dir_count = self.file_drag_dirs;
+
+        let mut chips = div()
+            .h_flex()
+            .flex_wrap()
+            .items_center()
+            .justify_center()
+            .gap_2();
+        if file_count > 0 {
+            chips = chips.child(drop_count_chip(
+                IconName::FileUp,
+                t!("drop.files", count = file_count).to_string(),
+            ));
+        }
+        if dir_count > 0 {
+            chips = chips.child(drop_count_chip(
+                IconName::FolderUp,
+                t!("drop.folders", count = dir_count).to_string(),
+            ));
+        }
+
+        let hint = if has_target {
+            t!("drop.hint").to_string()
+        } else {
+            t!("drop.no_conversation").to_string()
+        };
+
+        div()
+            .absolute()
+            .inset_0()
+            .flex()
+            .items_center()
+            .justify_center()
+            // 与关闭确认遮罩一致的黑色半透明 scrim。
+            .bg(ds::hexa(0x000000, 0.45))
+            .child(
+                div()
+                    .v_flex()
+                    .items_center()
+                    .gap_3()
+                    .w(px(420.))
+                    .px(px(32.))
+                    .py(px(28.))
+                    .rounded(px(18.))
+                    .bg(ds::CARD_BG())
+                    .border_1()
+                    .border_color(if has_target {
+                        ds::BRAND()
+                    } else {
+                        ds::HAIRLINE()
+                    })
+                    .shadow_sm()
+                    .child(
+                        div()
+                            .size(px(64.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .bg(ds::BRAND_SOFT())
+                            .child(
+                                Icon::new(IconName::Upload)
+                                    .size(px(30.))
+                                    .text_color(ds::BRAND()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .text_xl()
+                            .font_bold()
+                            .text_color(ds::TEXT_STRONG())
+                            .child(t!("drop.title").to_string()),
+                    )
+                    .when_some(target_name, |this, name| {
+                        this.child(
+                            div()
+                                .text_sm()
+                                .font_medium()
+                                .text_color(ds::BRAND_HOVER())
+                                .child(t!("drop.target", name = name).to_string()),
+                        )
+                    })
+                    .child(chips)
+                    .child(
+                        div()
+                            .text_size(px(12.5))
+                            .text_center()
+                            .text_color(ds::TEXT_MUTED())
+                            .child(hint),
+                    ),
+            )
+    }
+}
+
+/// 拖放遮罩中的文件 / 文件夹计数胶囊。
+fn drop_count_chip(icon: IconName, label: String) -> AnyElement {
+    div()
+        .h_flex()
+        .items_center()
+        .gap_1p5()
+        .px_3()
+        .py(px(6.))
+        .rounded_full()
+        .bg(ds::BRAND_SOFT())
+        .text_size(px(12.5))
+        .font_semibold()
+        .text_color(ds::BRAND_HOVER())
+        .child(Icon::new(icon).size(px(14.)))
+        .child(label)
+        .into_any_element()
 }
 
 /// 人类可读的文件大小（协议中 size 为字节数）。

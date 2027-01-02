@@ -5,6 +5,13 @@ app:
 composer:
   placeholder: "输入消息…"
   hint: "Enter 发送 · Shift + Enter 换行"
+drop:
+  title: "松开鼠标即可发送"
+  target: "发送到当前会话：%{name}"
+  hint: "文件和文件夹将通过局域网直接发送"
+  files: "文件 %{count} 个"
+  folders: "文件夹 %{count} 个"
+  no_conversation: "请先在左侧选择一个会话"
 chat:
   empty_title: "选择一个会话开始聊天"
   empty_hint: "局域网内的在线设备会自动出现在左侧列表"
