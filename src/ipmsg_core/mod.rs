@@ -10,7 +10,7 @@ use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use tokio::fs;
 use tokio::io::{AsyncReadExt, AsyncSeekExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream, UdpSocket};
@@ -30,6 +30,17 @@ pub struct Packet {
 pub enum TextEncoding {
     Utf8,
     Gb18030,
+}
+
+/// GETFILEDATA 单次尝试的失败分类，决定是否值得换请求格式重试。
+#[derive(Debug)]
+enum AttemptError {
+    /// 连接、写请求或落盘阶段失败，与请求报文格式无关，不应反复重试。
+    Fatal(String),
+    /// 对端未回任何文件数据（首字节超时或零字节关闭），可换一种报文格式再试。
+    Empty(String),
+    /// 已收到部分数据后中断；请求格式已被接受，换格式重连也无法续传。
+    Partial(u64, String),
 }
 
 fn codec_for(enc: TextEncoding) -> &'static Encoding {
@@ -326,7 +337,11 @@ fn random_file_id() -> u32 {
 
 impl Service {
     pub async fn new() -> Result<Self> {
-        let port = PORT;
+        Self::new_with_port(PORT).await
+    }
+
+    /// 可指定 UDP 端口的构造入口；单元测试用端口 0 避免与运行中的实例冲突。
+    async fn new_with_port(port: u16) -> Result<Self> {
         let raw = UdpSocket::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), port)).await?;
         raw.set_broadcast(true)?;
         let socket = Arc::new(raw);
@@ -1145,73 +1160,155 @@ impl Service {
 
     // ---- 接收文件 ----
 
-    /// 单次 GETFILEDATA 尝试：hex / decimal 两种扩展部格式各试一次（协议规范
-    /// §5 为 hex，部分国产客户端按 decimal 回显）。参数均为调用方区分两版协议
-    /// 行为所需，故不拆分。
-    #[allow(clippy::too_many_arguments)]
+    /// 单次 GETFILEDATA 尝试。`extra` 为调用方选定的扩展部原文（含 NUL 结尾等
+    /// 变体）。数据先写入 `save_path` 旁的 `.part` 临时文件，完整接收并校验后
+    /// 再改名到目标路径，避免失败/挂起时在用户选择的位置留下 0 字节文件。
     async fn recv_file_once<F>(
         &self,
         from: SocketAddr,
-        packet_no: u32,
-        file_id: u32,
+        extra: &str,
+        variant_label: &str,
         save_path: &str,
-        use_hex: bool,
         expected_size: u64,
         on_progress: &mut F,
-    ) -> Result<u64>
+    ) -> Result<u64, AttemptError>
     where
         F: FnMut(u64),
     {
-        let mut stream = TcpStream::connect(from).await?;
-        let (username, hostname) = self.current_user_identity();
-        let extra = if use_hex {
-            format!("{:x}:{:x}:0", packet_no, file_id)
-        } else {
-            format!("{}:{}:0", packet_no, file_id)
+        // 连接阶段给 8 秒超时：对端离线/防火墙丢包时快速失败，而不是卡在操作
+        // 系统默认约 20 秒的连接等待里。
+        let connect =
+            tokio::time::timeout(Duration::from_secs(8), TcpStream::connect(from)).await;
+        let mut stream = match connect {
+            Ok(Ok(s)) => s,
+            Ok(Err(e)) => {
+                return Err(AttemptError::Fatal(format!(
+                    "connect to {from} failed: {e}"
+                )));
+            }
+            Err(_) => {
+                return Err(AttemptError::Fatal(format!(
+                    "connect to {from} timed out after 8s"
+                )));
+            }
         };
+
+        let (username, hostname) = self.current_user_identity();
         let packet = Packet {
             version: VER,
             packet_no: self.now_millis(),
             username,
             hostname,
             command: IPMSG_GETFILEDATA,
-            extra,
+            extra: extra.to_string(),
         };
         let buf = self.encode_packet(&packet);
-        stream.write_all(&buf).await?;
-        let mut file = fs::File::create(save_path).await?;
-        let mut buf = [0u8; 8192];
+        if let Err(e) = stream.write_all(&buf).await {
+            return Err(AttemptError::Fatal(format!(
+                "write GETFILEDATA failed: {e}"
+            )));
+        }
+
+        let tmp_path = format!("{save_path}.part");
+        let mut file: Option<fs::File> = None;
+        let mut buf = [0u8; 65536];
         let mut total: u64 = 0;
+        // 首字节 8 秒不来，多半是请求报文格式不被接受（部分客户端按 NUL 分隔
+        // 读取请求行）；传输开始后用 30 秒空闲超时判定中途卡死。
+        let first_byte_timeout = Duration::from_secs(8);
+        let idle_timeout = Duration::from_secs(30);
+
         loop {
-            let n = stream.read(&mut buf).await?;
+            let limit = if total == 0 {
+                first_byte_timeout
+            } else {
+                idle_timeout
+            };
+            let read = tokio::time::timeout(limit, stream.read(&mut buf)).await;
+            let n = match read {
+                Ok(Ok(n)) => n,
+                Ok(Err(e)) => {
+                    if total > 0 {
+                        return Err(AttemptError::Partial(
+                            total,
+                            format!("read error after {total} bytes: {e}"),
+                        ));
+                    }
+                    return Err(AttemptError::Empty(format!(
+                        "read error before any data: {e}"
+                    )));
+                }
+                Err(_) => {
+                    if total > 0 {
+                        return Err(AttemptError::Partial(
+                            total,
+                            "transfer stalled: no data for 30s".to_string(),
+                        ));
+                    }
+                    return Err(AttemptError::Empty(format!(
+                        "peer sent no data within {}s (variant={variant_label})",
+                        limit.as_secs()
+                    )));
+                }
+            };
             if n == 0 {
                 break;
             }
-            file.write_all(&buf[..n]).await?;
+            if file.is_none() {
+                match fs::File::create(&tmp_path).await {
+                    Ok(f) => file = Some(f),
+                    Err(e) => {
+                        return Err(AttemptError::Fatal(format!(
+                            "create temp file '{tmp_path}' failed: {e}"
+                        )));
+                    }
+                }
+            }
+            let f = file.as_mut().expect("temp file initialized");
+            if let Err(e) = f.write_all(&buf[..n]).await {
+                return Err(AttemptError::Fatal(format!(
+                    "write temp file failed: {e}"
+                )));
+            }
             total += n as u64;
             on_progress(total);
             if expected_size > 0 && total >= expected_size {
                 break;
             }
         }
-        info!(
-            "RECVFILE attempt mode={} from {} packet_no={} (0x{:x}) file_id={} (0x{:x}) size={} path='{}'",
-            if use_hex { "hex" } else { "dec" },
-            from,
-            packet_no,
-            packet_no,
-            file_id,
-            file_id,
-            total,
-            save_path
-        );
+
+        if total == 0 {
+            // 零字节：关闭并清理可能存在的空临时文件，交由上层尝试下一种格式。
+            drop(file);
+            let _ = fs::remove_file(&tmp_path).await;
+            return Err(AttemptError::Empty(format!(
+                "peer closed connection without data (variant={variant_label})"
+            )));
+        }
+
         if expected_size > 0 && total < expected_size {
-            return Err(anyhow!(
-                "incomplete file transfer: expected {} bytes, got {}",
-                expected_size,
-                total
+            drop(file);
+            let _ = fs::remove_file(&tmp_path).await;
+            return Err(AttemptError::Partial(
+                total,
+                format!("incomplete transfer: expected {expected_size}, got {total}"),
             ));
         }
+
+        // 完整接收：刷盘后原子替换目标文件（Windows 上 rename 可覆盖已存在文件，
+        // 也会顺手替换掉旧版本残留的 0 字节目标文件）。
+        if let Some(mut f) = file {
+            let _ = f.flush().await;
+            let _ = f.sync_all().await;
+        }
+        if let Err(e) = fs::rename(&tmp_path, save_path).await {
+            return Err(AttemptError::Fatal(format!(
+                "rename '{tmp_path}' -> '{save_path}' failed: {e}"
+            )));
+        }
+        info!(
+            "RECVFILE ok variant={variant_label} from {from} bytes={total} path='{save_path}'"
+        );
         Ok(total)
     }
 
@@ -1228,37 +1325,69 @@ impl Service {
         F: FnMut(u64) + Send,
     {
         info!(
-            "recv_file start from {} packet_no={} file_id={}",
-            from, packet_no, file_id
+            "recv_file start from {} packet_no={} (0x{:x}) file_id={} (0x{:x}) expected_size={} path='{}'",
+            from, packet_no, packet_no, file_id, file_id, expected_size, save_path
         );
-        let first_try = self
-            .recv_file_once(
-                from,
-                packet_no,
-                file_id,
-                &save_path,
-                true, // use hex
-                expected_size,
-                &mut on_progress,
-            )
-            .await;
-        if first_try.is_err() {
-            info!(
-                "recv_file retry with decimal mode from {} packet_no={} file_id={}",
-                from, packet_no, file_id
-            );
-            self.recv_file_once(
-                from,
-                packet_no,
-                file_id,
-                &save_path,
-                false, // retry with decimal
-                expected_size,
-                &mut on_progress,
-            )
-            .await?;
+
+        // 请求报文变体：官方协议为全 hex 无 NUL；部分手机/Java 客户端按 NUL
+        // 分隔读取请求行，需要补 NUL 或“尾冒号 + NUL”；另有部分国产客户端按
+        // decimal 回显 ID。每种变体使用全新连接（上一条可能已被对端关闭）。
+        let hex = format!("{packet_no:x}:{file_id:x}:0");
+        let hex_nul = format!("{packet_no:x}:{file_id:x}:0\0");
+        let hex_trail_nul = format!("{packet_no:x}:{file_id:x}:0:\0");
+        let dec = format!("{packet_no}:{file_id}:0");
+        let dec_nul = format!("{packet_no}:{file_id}:0\0");
+        let variants: [(&str, String); 5] = [
+            ("hex", hex),
+            ("hex-nul", hex_nul),
+            ("hex-trail-nul", hex_trail_nul),
+            ("dec", dec),
+            ("dec-nul", dec_nul),
+        ];
+
+        let mut last_empty: Option<String> = None;
+        for (label, extra) in &variants {
+            match self
+                .recv_file_once(
+                    from,
+                    extra,
+                    label,
+                    &save_path,
+                    expected_size,
+                    &mut on_progress,
+                )
+                .await
+            {
+                Ok(total) => {
+                    info!(
+                        "recv_file done via variant={label} from {from} pkt={packet_no} fid={file_id} bytes={total}"
+                    );
+                    return Ok(());
+                }
+                Err(AttemptError::Fatal(e)) => {
+                    // 连接/磁盘类错误与报文格式无关，立即结束，避免对离线对端
+                    // 连续发起 5 次连接等待。
+                    warn!("recv_file fatal on variant={label}: {e}");
+                    return Err(anyhow!(e));
+                }
+                Err(AttemptError::Partial(_received, e)) => {
+                    // 请求已被接受且收到部分数据：换格式不会续传，直接失败，避免
+                    // 重复请求打乱对端文件服务状态。
+                    warn!("recv_file partial on variant={label}: {e}");
+                    return Err(anyhow!(e));
+                }
+                Err(AttemptError::Empty(e)) => {
+                    warn!("recv_file variant={label} got no data: {e}");
+                    last_empty = Some(e);
+                    // 重置 UI 进度，下一变体从 0 重新计数。
+                    on_progress(0);
+                }
+            }
         }
-        Ok(())
+        Err(anyhow!(
+            "all GETFILEDATA variants failed, last error: {}",
+            last_empty.unwrap_or_else(|| "unknown".to_string())
+        ))
     }
 
     pub async fn recv_folder<F>(
@@ -1983,5 +2112,180 @@ mod tests {
         assert_eq!(hit.1, 271_038_928);
         // Unknown ids must not resolve
         assert!(lookup_file_entry(&table, "99", "999").is_none());
+    }
+
+    // ---- recv_file 兼容性/健壮性端到端测试（本机模拟发送端） ----
+
+    use std::sync::Arc as StdArc;
+    use tokio::net::TcpListener as TokioTcpListener;
+
+    fn test_temp_path(case: &str) -> PathBuf {
+        let dir = std::env::temp_dir()
+            .join(format!("gpui-ipmsg-recv-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        dir.join(format!("{case}-{nanos}.bin"))
+    }
+
+    fn sample_payload(len: usize) -> Vec<u8> {
+        (0..len).map(|i| (i % 251) as u8).collect()
+    }
+
+    /// 手机风格发送端：必须读到 NUL 才认为 GETFILEDATA 请求行结束并回数据；
+    /// 对不含 NUL 的请求超时后直接关闭连接（复现“TCP 可连但 0 字节”）。
+    async fn run_nul_gated_sender(listener: TokioTcpListener, payload: StdArc<Vec<u8>>) {
+        loop {
+            let (mut sock, _) = match listener.accept().await {
+                Ok(v) => v,
+                Err(_) => break,
+            };
+            let payload = StdArc::clone(&payload);
+            tokio::spawn(async move {
+                let mut req: Vec<u8> = Vec::new();
+                let mut byte = [0u8; 1];
+                let read_until_nul = async {
+                    loop {
+                        let n = sock.read(&mut byte).await?;
+                        if n == 0 {
+                            break;
+                        }
+                        req.push(byte[0]);
+                        if byte[0] == 0 {
+                            break;
+                        }
+                    }
+                    Ok::<(), std::io::Error>(())
+                };
+                match tokio::time::timeout(Duration::from_secs(3), read_until_nul).await {
+                    Ok(Ok(())) if req.contains(&0) => {
+                        sock.write_all(&payload).await.ok();
+                        sock.flush().await.ok();
+                    }
+                    _ => {
+                        // 不响应：drop(sock) 关闭连接，接收端应快速判定 Empty 并换格式。
+                    }
+                }
+            });
+        }
+    }
+
+    /// 友好发送端：读到请求字节后立即推数据并优雅关闭（覆盖既有正常链路）。
+    /// 注意必须先读掉请求再 close，否则 Windows 会因接收缓冲区有未读数据而回 RST。
+    async fn run_immediate_sender(listener: TokioTcpListener, payload: StdArc<Vec<u8>>) {
+        loop {
+            let (mut sock, _) = match listener.accept().await {
+                Ok(v) => v,
+                Err(_) => break,
+            };
+            let payload = StdArc::clone(&payload);
+            tokio::spawn(async move {
+                let mut req = [0u8; 1024];
+                // 请求很小，一次读取即可取走；给 1s 上限避免对端不发时永久挂起。
+                let _ = tokio::time::timeout(Duration::from_secs(1), sock.read(&mut req)).await;
+                sock.write_all(&payload).await.ok();
+                sock.flush().await.ok();
+                // 半关闭写端发出 FIN，接收端读到 EOF 后正常结束。
+                sock.shutdown().await.ok();
+            });
+        }
+    }
+
+    /// 坏发送端：接受连接后立即关闭，不发一个字节。
+    async fn run_empty_close_sender(listener: TokioTcpListener) {
+        loop {
+            match listener.accept().await {
+                Ok((sock, _)) => drop(sock),
+                Err(_) => break,
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn recv_file_falls_back_to_nul_request_and_atomic_rename() {
+        let payload = StdArc::new(sample_payload(200_000));
+        let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sender_addr = listener.local_addr().unwrap();
+        tokio::spawn(run_nul_gated_sender(listener, StdArc::clone(&payload)));
+
+        let svc = Service::new_with_port(0).await.unwrap();
+        let save_path = test_temp_path("nul-gated");
+        let result = svc
+            .recv_file(
+                sender_addr,
+                1_798_808_703,
+                0,
+                payload.len() as u64,
+                save_path.to_string_lossy().into_owned(),
+                |_| {},
+            )
+            .await;
+        assert!(result.is_ok(), "应通过 NUL 变体成功: {result:?}");
+
+        let on_disk = std::fs::read(&save_path).unwrap();
+        assert_eq!(on_disk.len(), payload.len());
+        assert_eq!(on_disk, *payload);
+        assert!(
+            !PathBuf::from(format!("{}.part", save_path.display())).exists(),
+            "成功后不应残留 .part 临时文件"
+        );
+        let _ = std::fs::remove_file(&save_path);
+    }
+
+    #[tokio::test]
+    async fn recv_file_succeeds_on_first_variant_with_friendly_peer() {
+        let payload = StdArc::new(sample_payload(120_000));
+        let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sender_addr = listener.local_addr().unwrap();
+        tokio::spawn(run_immediate_sender(listener, StdArc::clone(&payload)));
+
+        let svc = Service::new_with_port(0).await.unwrap();
+        let save_path = test_temp_path("friendly");
+        let result = svc
+            .recv_file(
+                sender_addr,
+                1_798_808_802,
+                0,
+                payload.len() as u64,
+                save_path.to_string_lossy().into_owned(),
+                |_| {},
+            )
+            .await;
+        assert!(result.is_ok(), "友好对端应在首个变体直接成功: {result:?}");
+        assert_eq!(std::fs::read(&save_path).unwrap(), *payload);
+        assert!(!PathBuf::from(format!("{}.part", save_path.display())).exists());
+        let _ = std::fs::remove_file(&save_path);
+    }
+
+    #[tokio::test]
+    async fn recv_file_all_variants_empty_leaves_no_zero_byte_file() {
+        let listener = TokioTcpListener::bind("127.0.0.1:0").await.unwrap();
+        let sender_addr = listener.local_addr().unwrap();
+        tokio::spawn(run_empty_close_sender(listener));
+
+        let svc = Service::new_with_port(0).await.unwrap();
+        let save_path = test_temp_path("empty");
+        let result = svc
+            .recv_file(
+                sender_addr,
+                1_798_808_703,
+                0,
+                30_994_026,
+                save_path.to_string_lossy().into_owned(),
+                |_| {},
+            )
+            .await;
+        assert!(result.is_err(), "所有变体都零字节关闭时应返回错误");
+        assert!(
+            !save_path.exists(),
+            "失败后不得在目标路径残留 0 字节文件: {}",
+            save_path.display()
+        );
+        assert!(
+            !PathBuf::from(format!("{}.part", save_path.display())).exists(),
+            "失败后不得残留 .part 临时文件"
+        );
     }
 }

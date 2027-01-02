@@ -421,7 +421,10 @@ pub fn download_file(
                     canceled: Some(false),
                 });
             }
-            Err(_) => {
+            Err(e) => {
+                log::error!(
+                    "download_file failed from {from} packet_no={packet_no} file_id={file_id} path='{save_path_for_state}': {e:#}"
+                );
                 app_state_for_task.dispatch(StateCmd::UpdateProgress {
                     from,
                     file_id,
